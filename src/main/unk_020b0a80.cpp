@@ -178,9 +178,11 @@ extern "C" void Main_InitVBlank(void) {
     sVBlankReady = 1;
 }
 
+extern "C" void host_boot_log(const char *msg);
 extern "C" void Main_InitStub(void) {}
 
 extern "C" void Main_Init(void) {
+    host_boot_log("[boot] Main_Init: start");
     Main_InitStub();
     FX_Init();
     Math_InitSqrt64();
@@ -194,18 +196,26 @@ extern "C" void Main_Init(void) {
     GX_VBlankIntr(1);
     GX_HBlankIntr(1);
     Backup_InitDefault();
+    host_boot_log("[boot] Main_Init: Main_LoadBuildTime");
     Main_LoadBuildTime();
+    host_boot_log("[boot] Main_Init: Overlay_69");
     OverlayHandle_Load((OverlayHandleView *)&gOverlayHandle, OVERLAY_69_ID);
     OverlayHandle_Unload(&gOverlayHandle);
+    host_boot_log("[boot] Main_Init: Touch_Init");
     Touch_Init();
+    host_boot_log("[boot] Main_Init: Main_InitTick");
     Main_InitTick();
+    host_boot_log("[boot] Main_Init: Heap_CreateProcHeap");
 #ifdef HOST64
     Heap_CreateProcHeap(0x13fc8 * 2, 0);  // (the process objects are larger on 64-bit hosts)
 #else
     Heap_CreateProcHeap(0x13fc8, 0);
 #endif
+    host_boot_log("[boot] Main_Init: Gfx_Init");
     Gfx_Init();
+    host_boot_log("[boot] Main_Init: Snd_Init");
     Snd_Init();
+    host_boot_log("[boot] Main_Init: after Snd_Init");
     Main_ResetFrameCounter();
     Clock_Init();
     Field_ResetActions();
@@ -219,7 +229,9 @@ extern "C" void Main_Init(void) {
     IO_W((vu32 *)0x40004c4, 0);
     Main_InitNop();
     GameRoot_Boot();
+    host_boot_log("[boot] Main_Init: Overlay_68");
     OverlayHandle_Load((OverlayHandleView *)&gOverlayHandle, OVERLAY_68_ID);
+    host_boot_log("[boot] Main_Init: done");
 }
 
 extern "C" void Startup_OnWvrStartUp(u32 a, u32 b) {

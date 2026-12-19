@@ -14,6 +14,12 @@
 #include "plat.h"
 #include "sys/CardCmd.h"
 
+#ifdef __vita__
+#include <psp2/kernel/processmgr.h>
+#include <psp2/kernel/threadmgr.h>
+#include <psp2/power.h>
+#endif
+
 #define FIFOCNT 0x04000184u
 #define RECV 0x04100000u
 
@@ -138,7 +144,14 @@ static void default_firmware(void) {
         u[0x5c] = 0x20, u[0x5d] = 0x20;   // their screen points
         u[0x5e] = (u8)kCal[2], u[0x5f] = (u8)(kCal[2] >> 8), u[0x60] = (u8)kCal[3], u[0x61] = (u8)(kCal[3] >> 8);
         u[0x62] = 0xe0, u[0x63] = 0xa0;
+#ifdef __vita__
+        {
+            extern int vita_config_get_ds_lang(void);
+            u[0x64] = (u8)(vita_config_get_ds_lang() & 7);
+        }
+#else
         u[0x64] = 0x01;                   // language: English
+#endif
         u[0x66] = 0;                      // year (2000 +)
         u[0x70] = (u8)copy;               // update counter
         u16 crc = fw_crc16(0xffff, u, 0x70);
@@ -252,22 +265,180 @@ static u32 sSaveSize;
 static const char *sSavePath;
 static FILE *sSaveFile;
 
+#ifdef __vita__
+static SceUID sSaveMtx = -1;
+static SceUID sSaveSem = -1;
+static SceUID sSaveThread = -1;
+static SceUID sPowerCb = -1;
+static u8 *sSaveSnap;
+static u32 sSaveSnapSize;
+static u32 sDirtyLo = 0xffffffffu;
+static u32 sDirtyHi;
+static int sSaveDirty;
+static uint64_t sLastWriteNs;
+static volatile int sSaveThreadRun;
+static volatile int sSaveForceFlush;
+
+static int save_power_cb(int notifyId, int notifyCount, int powerInfo, void *common) {
+    (void)notifyId; (void)notifyCount; (void)common;
+#ifdef SCE_POWER_CB_SUSPENDING
+    const int is_suspend = (powerInfo & SCE_POWER_CB_SUSPENDING) != 0;
+#elif defined(SCE_POWER_CB_APP_SUSPEND)
+    const int is_suspend = (powerInfo & SCE_POWER_CB_APP_SUSPEND) != 0;
+#else
+    const int is_suspend = (powerInfo != 0);
+#endif
+    if (is_suspend) {
+        __atomic_store_n(&sSaveForceFlush, 1, __ATOMIC_RELEASE);
+        if (sSaveSem >= 0) sceKernelSignalSema(sSaveSem, 1);
+    }
+    return 0;
+}
+
+static void save_write_disk(const u8 *buf, u32 total_size, u32 at, u32 len) {
+    if (!sSavePath || at >= total_size || len == 0) return;
+    if (!sSaveFile) {
+        sSaveFile = fopen(sSavePath, "w+b");
+        if (!sSaveFile) { perror(sSavePath); sSavePath = 0; return; }
+    }
+    fseek(sSaveFile, 0, SEEK_END);
+    long have = ftell(sSaveFile);
+    if (have >= 0 && have < (long)total_size)
+        fwrite(buf + have, 1, total_size - (u32)have, sSaveFile);
+    if (len > total_size - at) len = total_size - at;
+    fseek(sSaveFile, (long)at, SEEK_SET);
+    fwrite(buf + at, 1, len, sSaveFile);
+    fflush(sSaveFile);
+}
+
+static void save_flush_once(void) {
+    if (sSaveMtx < 0) return;
+    sceKernelLockMutex(sSaveMtx, 1, NULL);
+    if (!sSaveDirty || !sSave || !sSavePath || sDirtyHi <= sDirtyLo) {
+        sSaveDirty = 0;
+        sDirtyLo = 0xffffffffu;
+        sDirtyHi = 0;
+        __atomic_store_n(&sSaveForceFlush, 0, __ATOMIC_RELEASE);
+        sceKernelUnlockMutex(sSaveMtx, 1);
+        return;
+    }
+    u32 sz = sSaveSize;
+    u32 lo = sDirtyLo;
+    u32 hi = sDirtyHi;
+    if (hi > sz) hi = sz;
+    if (sSaveSnapSize < sz) {
+        u8 *p = (u8 *)realloc(sSaveSnap, sz);
+        if (!p) {
+            sceKernelUnlockMutex(sSaveMtx, 1);
+            return;
+        }
+        sSaveSnap = p;
+        sSaveSnapSize = sz;
+        memcpy(sSaveSnap, sSave, sz);
+    } else if (hi > lo) {
+        memcpy(sSaveSnap + lo, sSave + lo, hi - lo);
+    }
+    sSaveDirty = 0;
+    sDirtyLo = 0xffffffffu;
+    sDirtyHi = 0;
+    __atomic_store_n(&sSaveForceFlush, 0, __ATOMIC_RELEASE);
+    sceKernelUnlockMutex(sSaveMtx, 1);
+
+    if (hi > lo) {
+        save_write_disk(sSaveSnap, sz, lo, hi - lo);
+    }
+}
+
+static int vita_save_thread(SceSize args, void *argp) {
+    (void)args; (void)argp;
+    sPowerCb = sceKernelCreateCallback("acww_save_cb", 0, save_power_cb, NULL);
+    if (sPowerCb >= 0) scePowerRegisterCallback(sPowerCb);
+    while (sceKernelWaitSemaCB(sSaveSem, 1, NULL) >= 0) {
+        if (!__atomic_load_n(&sSaveThreadRun, __ATOMIC_ACQUIRE)) break;
+        while (__atomic_load_n(&sSaveThreadRun, __ATOMIC_ACQUIRE) &&
+               !__atomic_load_n(&sSaveForceFlush, __ATOMIC_ACQUIRE)) {
+            sceKernelLockMutex(sSaveMtx, 1, NULL);
+            int dirty = sSaveDirty;
+            uint64_t last_ns = sLastWriteNs;
+            sceKernelUnlockMutex(sSaveMtx, 1);
+            if (!dirty) break;
+            uint64_t now = host_plat_time_ns();
+            if (now >= last_ns && now - last_ns >= 350000000ULL) break;
+            sceKernelDelayThreadCB(50000);
+        }
+        save_flush_once();
+    }
+    if (sPowerCb >= 0) {
+        scePowerUnregisterCallback(sPowerCb);
+        sceKernelDeleteCallback(sPowerCb);
+        sPowerCb = -1;
+    }
+    return 0;
+}
+
+void pxi7_save_flush_sync(int shutdown) {
+    __atomic_store_n(&sSaveForceFlush, 1, __ATOMIC_RELEASE);
+    if (shutdown) __atomic_store_n(&sSaveThreadRun, 0, __ATOMIC_RELEASE);
+    if (sSaveSem >= 0) sceKernelSignalSema(sSaveSem, 1);
+    if (shutdown) {
+        if (sSaveThread >= 0) {
+            sceKernelWaitThreadEnd(sSaveThread, NULL, NULL);
+            sceKernelDeleteThread(sSaveThread);
+            sSaveThread = -1;
+        }
+        save_flush_once();
+        if (sSaveFile) {
+            fflush(sSaveFile);
+            fclose(sSaveFile);
+            sSaveFile = NULL;
+        }
+        if (sSaveSem >= 0) { sceKernelDeleteSema(sSaveSem); sSaveSem = -1; }
+        if (sSaveMtx >= 0) { sceKernelDeleteMutex(sSaveMtx); sSaveMtx = -1; }
+        free(sSaveSnap);
+        sSaveSnap = NULL;
+        sSaveSnapSize = 0;
+    }
+}
+#else
+void pxi7_save_flush_sync(int shutdown) { (void)shutdown; }
+#endif
+
 static void save_load(u32 size) {
     if (sSave && size <= sSaveSize) return;
+#ifdef __vita__
+    if (sSaveMtx >= 0) sceKernelLockMutex(sSaveMtx, 1, NULL);
+#endif
     sSave = realloc(sSave, size);
     memset(sSave + sSaveSize, 0xff, size - sSaveSize);
     sSaveSize = size;
-    if (!sSavePath) return;
-    if (!sSaveFile) sSaveFile = fopen(sSavePath, "r+b");  // created at the first write if missing
-    if (sSaveFile) {
-        fseek(sSaveFile, 0, SEEK_SET);
-        size_t n = fread(sSave, 1, size, sSaveFile);
-        fprintf(stderr, "pxi7: save memory %#x bytes, %#zx loaded from %s\n", size, n, sSavePath);
+    if (sSavePath) {
+        if (!sSaveFile) sSaveFile = fopen(sSavePath, "r+b");  // created at the first write if missing
+        if (sSaveFile) {
+            fseek(sSaveFile, 0, SEEK_SET);
+            size_t n = fread(sSave, 1, size, sSaveFile);
+            fprintf(stderr, "pxi7: save memory %#x bytes, %#lx loaded from %s\n", size, (unsigned long)n, sSavePath);
+        }
     }
+#ifdef __vita__
+    if (sSaveMtx >= 0) sceKernelUnlockMutex(sSaveMtx, 1);
+#endif
 }
 // write a changed range through to the file (the whole memory when the file is new)
 static void save_store(u32 at, u32 len) {
     if (!sSavePath || at >= sSaveSize) return;
+#ifdef __vita__
+    if (sSaveMtx >= 0) {
+        u32 hi = (len > sSaveSize - at) ? sSaveSize : (at + len);
+        sceKernelLockMutex(sSaveMtx, 1, NULL);
+        if (!sSaveDirty || at < sDirtyLo) sDirtyLo = at;
+        if (!sSaveDirty || hi > sDirtyHi) sDirtyHi = hi;
+        sSaveDirty = 1;
+        sLastWriteNs = host_plat_time_ns();
+        sceKernelUnlockMutex(sSaveMtx, 1);
+        if (sSaveSem >= 0) sceKernelSignalSema(sSaveSem, 1);
+        return;
+    }
+#endif
     if (!sSaveFile) {
         sSaveFile = fopen(sSavePath, "w+b");
         if (!sSaveFile) { perror(sSavePath); sSavePath = 0; return; }
@@ -297,18 +468,36 @@ static void card_request(u32 data) {
         for (u32 i = 0; i < len; i++) ((u8 *)dst)[i] = src + i < sSaveSize ? sSave[src + i] : 0xff;
         break;
     case 7: case 8:  // write, program: memory src to card address dst
+#ifdef __vita__
+        if (sSaveMtx >= 0) sceKernelLockMutex(sSaveMtx, 1, NULL);
+#endif
         for (u32 i = 0; i < len && dst + i < sSaveSize; i++) sSave[dst + i] = ((const u8 *)src)[i];
+#ifdef __vita__
+        if (sSaveMtx >= 0) sceKernelUnlockMutex(sSaveMtx, 1);
+#endif
         save_store((u32)dst, len);
         break;
     case 9:  // verify
         for (u32 i = 0; i < len && dst + i < sSaveSize; i++) if (sSave[dst + i] != ((const u8 *)src)[i]) result = 5;
         break;
     case 10: case 11:  // erase page/sector
+#ifdef __vita__
+        if (sSaveMtx >= 0) sceKernelLockMutex(sSaveMtx, 1, NULL);
+#endif
         for (u32 i = 0; i < len && dst + i < sSaveSize; i++) sSave[dst + i] = 0xff;
+#ifdef __vita__
+        if (sSaveMtx >= 0) sceKernelUnlockMutex(sSaveMtx, 1);
+#endif
         save_store((u32)dst, len);
         break;
     case 12:  // erase chip
+#ifdef __vita__
+        if (sSaveMtx >= 0) sceKernelLockMutex(sSaveMtx, 1, NULL);
+#endif
         if (sSave) memset(sSave, 0xff, sSaveSize);
+#ifdef __vita__
+        if (sSaveMtx >= 0) sceKernelUnlockMutex(sSaveMtx, 1);
+#endif
         save_store(0, sSaveSize);
         break;
     default: break;  // identify, read id, status ...
@@ -393,6 +582,7 @@ static u32 pm_utility(u32 n) {
         extern void snd7_output_close(void);
         extern void frontend_shutdown(void);
         fprintf(stderr, "host: power off requested by the game (frame %llu)\n", (unsigned long long)host_frame());
+        pxi7_save_flush_sync(1);
         snd7_output_close();
         frontend_shutdown();
         _Exit(0);
@@ -472,11 +662,39 @@ void pxi7_init(void) {
         }
     }
     if (sSavePath && !*sSavePath) sSavePath = 0;
+#ifdef __vita__
+    if (sSavePath && sSaveMtx < 0) {
+        sSaveMtx = sceKernelCreateMutex("acww_savemtx", 0, 0, NULL);
+        sSaveSem = sceKernelCreateSema("acww_savesem", 0, 0, 1, NULL);
+        if (sSaveMtx >= 0 && sSaveSem >= 0) {
+            __atomic_store_n(&sSaveThreadRun, 1, __ATOMIC_RELEASE);
+            sSaveThread = sceKernelCreateThread("acww_save", vita_save_thread, 140, 0x8000, 0, SCE_KERNEL_CPU_MASK_USER_2, NULL);
+            if (sSaveThread < 0) sSaveThread = sceKernelCreateThread("acww_save", vita_save_thread, 140, 0x8000, 0, 0, NULL);
+            if (sSaveThread >= 0) sceKernelStartThread(sSaveThread, 0, NULL);
+        }
+    }
+#endif
     const char *fw = getenv("ACWW_FIRMWARE");
     FILE *f = fw ? fopen(fw, "rb") : 0;
     if (f) { sNvramSize = (u32)fread(sNvram, 1, sizeof sNvram, f); fclose(f); }
     else if (fw) fprintf(stderr, "pxi7: can't read the firmware image %s: a default one\n", fw);
     if (!sNvramSize) default_firmware();
+    if (sNvramSize >= 0x200) {
+        u32 off = (u32)(sNvram[0x20] | (sNvram[0x21] << 8)) * 8u;
+        if (off + 0x100u <= sNvramSize) {
+            const u8 *u0 = sNvram + off;
+            const u8 *u1 = (off + 0x200u <= sNvramSize) ? (sNvram + off + 0x100u) : NULL;
+            const u8 *best = u0;
+            if (u1) {
+                u16 c0 = (u16)(u0[0x72] | (u0[0x73] << 8));
+                u16 c1 = (u16)(u1[0x72] | (u1[0x73] << 8));
+                int v0 = (fw_crc16(0xffff, u0, 0x70) == c0);
+                int v1 = (fw_crc16(0xffff, u1, 0x70) == c1);
+                if (v1 && (!v0 || ((u8)(u1[0x70] - u0[0x70]) < 0x80u))) best = u1;
+            }
+            memcpy(gHostSysWork.nvramUserInfo, best, 0x70);
+        }
+    }
     wm7_init(sSavePath);  // (the MAC address and the wireless channels in the user settings' copy)
     // ARM7 callbacks ready for every tag (OSSystemWork.pxiHandleChecker[1])
     ((volatile u32 *)gHostSysWork.pxiHandleChecker)[1] = 0xffffffff;

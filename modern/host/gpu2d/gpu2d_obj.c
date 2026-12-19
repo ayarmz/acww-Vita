@@ -48,10 +48,14 @@ static u32 obj_texel(const Engine *e, u32 dispcnt, u16 a0, u16 a2, u32 u, u32 v,
 }
 
 void gpu2d_render_obj_line(Engine *e, int line, ObjLine *dst) {
-    memset(dst, 0, sizeof *dst);
     u32 dispcnt = reg32(e, REG_DISPCNT);
     if (line == 0) e->objMosaicLine = e->objMosaicCount = 0;
-    if (!(dispcnt & 0x1000)) return;
+    if (!(dispcnt & 0x1000)) {
+        memset(dst->source, 0, sizeof dst->source);
+        if (dispcnt & 0x8000) memset(dst->window, 0, sizeof dst->window);
+        return;
+    }
+    memset(dst, 0, sizeof *dst);
     for (int i = 0; i < 128; i++) {
         const u8 *o = e->oam + i * 8;
         u16 a0 = (u16)(o[0] | o[1] << 8), a1 = (u16)(o[2] | o[3] << 8), a2 = (u16)(o[4] | o[5] << 8);

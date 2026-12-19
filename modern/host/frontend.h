@@ -12,7 +12,11 @@
 
 #define ACWW_SHM_MAGIC 0x41435757u  // "ACWW"
 #define ACWW_SHM_NAME_DEFAULT "/acww-host"
+#ifdef __vita__
+#define ACWW_AUDIO_RATE 48000     // native PS Vita rate (direct 48 kHz SPU mix, no 2nd resampler)
+#else
 #define ACWW_AUDIO_RATE 32728     // the DS mixer: one stereo sample every 1024 cycles of 33.51 MHz
+#endif
 #define ACWW_AUDIO_FRAMES 16384   // power of two
 
 typedef struct {

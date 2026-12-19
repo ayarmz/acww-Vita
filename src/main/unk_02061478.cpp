@@ -428,14 +428,24 @@ void ItemInfo_LoadIndoor(s32 a) { ItemInfoTables_LoadIndoor(&gItemInfo, a); }
 // ---------------------------------------------------------------------------------------------------------------------
 void ItemInfo_FreeIndoor() { ItemInfoTables_FreeIndoor(&gItemInfo); }
 
+#ifdef __vita__
+extern "C" int Port_LangEur(void);
+#endif
+
 u16 *ItemInfo_GetName(u16 *p) {
     if (Unk_02061e0c_InRange(p)) {
         volatile u16 tmp = Unk_02061e0c_Conv(p);
         u8 *r = Unk_02062024_Lookup(tmp);
+#ifdef __vita__
+        if (r && Port_LangEur()) r++;
+#endif
         if (r) return (u16 *)(r + 2);
         return 0;
     }
     u8 *r = Unk_02062024_Lookup(*p);
+#ifdef __vita__
+    if (r && Port_LangEur()) r++;
+#endif
     if (r) return (u16 *)(r + 2);
     return 0;
 }
@@ -446,7 +456,20 @@ s32 ItemInfo_GetUnk02(u16 *p) {
     return 0;
 }
 
+#ifdef __vita__
+s32 ItemInfo_GetNameForm(u16 *p) {
+    if (!Port_LangEur()) return -1;
+    if (Unk_02061e0c_InRange(p)) {
+        volatile u16 tmp = Unk_02061e0c_Conv(p);
+        u8 *r = Unk_02062024_Lookup(tmp);
+        return r ? (s8)r[2] : -1;
+    }
+    u8 *r = Unk_02062024_Lookup(*p);
+    return r ? (s8)r[2] : -1;
+}
+#else
 s32 ItemInfo_GetNameForm(u16 *) { return -1; }
+#endif
 
 s32 ItemInfo_GetNameAttrB(u16 *p) {
     u8 *r = Unk_02062024_Lookup(*p);

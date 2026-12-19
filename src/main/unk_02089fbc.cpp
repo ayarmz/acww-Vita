@@ -541,9 +541,22 @@ void HudClock::refreshWeekday() {
     }
 }
 
+#ifdef __vita__
+extern "C" int Port_LangIs24h(void);
+#endif
+
 void HudClock::refreshAmPm() {
     if (amPmLabel != 0 && amPmDirty != 0) {
         amPmDirty = 0;
+#ifdef __vita__
+        if (Port_LangIs24h()) {
+            static const u8 kEmpty[1] = {0};
+            amPmLabel->textStart = const_cast<u8 *>(kEmpty);
+            amPmLabel->alignCenter();
+            amPmLabel->requestRedraw();
+            return;
+        }
+#endif
         s32 i = 0;
         if (hour >= 12) i = 1;
         amPmLabel->textStart = (u8 *)kHudAmPmStrings[i];
@@ -556,8 +569,15 @@ void HudClock::refreshHour() {
     if (hourLabel != 0 && hourDirty != 0) {
         hourDirty = 0;
         u8 c = hour;
+#ifdef __vita__
+        if (!Port_LangIs24h()) {
+            if (c >= 12) c = (u8)(c - 12);
+            if (c == 0) c = 12;
+        }
+#else
         if (c >= 12) c = (u8)(c - 12);
         if (c == 0) c = 12;
+#endif
         String_FormatNumber(&hourText, c, 2, 0, 0, 1);
         TextLabel *t = hourLabel;
         t->textStart = hourText.data();
@@ -1184,6 +1204,9 @@ BOOL HudCameraGrid::isSettled() {
 }
 
 BOOL HudCameraGrid::isOtherDeviceTriggered() {
+#ifdef __vita__
+    return FALSE;
+#else
     BOOL r = FALSE;
     if (Input_IsTouchMode()) {
         if (Input_IsAnyKeyTrig()) {
@@ -1195,6 +1218,7 @@ BOOL HudCameraGrid::isOtherDeviceTriggered() {
         }
     }
     return r;
+#endif
 }
 
 BOOL HudCameraGrid::pickCellByTouch() {
@@ -1459,6 +1483,7 @@ BOOL HudCameraButton::canShow() {
 BOOL HudCameraButton::isTogglePressed(s32 flag) {
     BOOL r = FALSE;
     BOOL f = r;
+#ifndef __vita__
     if (gridActive != 0) {
         if (Input_IsTouchMode()) {
             if (Input_IsAnyKeyTrig()) {
@@ -1470,6 +1495,7 @@ BOOL HudCameraButton::isTogglePressed(s32 flag) {
             }
         }
     }
+#endif
     if (!f) {
         if (grid.isSettled()) {
             u32 k = gPad[1];

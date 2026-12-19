@@ -156,8 +156,10 @@ BOOL FSi_LoadOverlayInfoCore(FSOverlayInfo *p, int target, u32 id, FSArc *arc, u
         pr->offset = offset_arm7;
         pr->length = len_arm7;
     }
+    if (target != 0 && target != 1) return 0;
+    if (id > (0xffffffffu / 32u)) return 0;
     pos = id * 32;
-    if (pos >= pr->length) return 0;
+    if (pos >= pr->length || (pr->length - pos) < 32) return 0;
     {
         FSFile file[1];
         FS_InitFile(file);
@@ -184,10 +186,12 @@ static inline const FSROMTable *GetOVT(int target) {
 }
 BOOL FS_LoadOverlayInfo(FSOverlayInfo *p, int target, u32 id) {
     const FSOvtCache *t = (target == 0) ? &data_021fea84 : &data_021fea8c;
+    if (target != 0 && target != 1) return 0;
     if (t->ptr) {
         FSFile file[1];
+        if (id > (0xffffffffu / 32u)) return 0;
         const u32 pos = id * 32;
-        if (pos >= t->size) return 0;
+        if (pos >= t->size || (t->size - pos) < 32) return 0;
         u32 rec[8];
         MI_CpuCopy8(t->ptr + pos, rec, 32);
         FSi_SetOverlayHeader(&p->header, rec);

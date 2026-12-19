@@ -9,6 +9,9 @@
 #include "proto/main/unk_0208de68.h"
 #include "proto/main/unk_0208dff4.h"
 #include "proto/main/unk_02094810.h"
+#ifdef __vita__
+#include "../../modern/host/vita_config.h"
+#endif
 
 extern s32 gGfxMainOnTop;
 extern u8 data_020d4694[];
@@ -32,6 +35,9 @@ HudUnkIcon::~HudUnkIcon() {
 }
 
 void HudUnkIcon::draw() {
+#ifdef __vita__
+    if (vita_config_is_single_screen()) return;
+#endif
     if (state != 0) {
         GXOamAttr *h = anim.getCell(); // (the frame cell: its OAM entries)
         s32 x = getOriginX() + anim.getFrameX(-1);

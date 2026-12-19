@@ -30,6 +30,10 @@ void ViewFrustum::calcPlanes() {
     s32 s = FX_Div(data_02135f44[idx * 2], data_02135f44[idx * 2 + 1]);
     s32 y = func_01ffcb0c(nearClip, s);
     s32 x = func_01ffcb0c(aspect, y);
+#ifdef __vita__
+    // PS Vita native 16:9 wide view (340x192 -> 960x544, GPU3D_WIDE_X = 42): widen frustum so side objects are not culled
+    x = x * (128 + 42 + 96) / 128;
+#endif
     v[0] = -x;
     v[1] = -y;
     v[2] = -nearClip;

@@ -163,6 +163,12 @@ void FSi_InitRom(u32 dma) {
             FS_LoadArchive(&data_021fea94, 0, fat->offset, fat->length, fnt->offset, fnt->length, FSi_ReadRomCallback,
                           (int (*)(FSArc *, void *, u32, u32))FSi_WriteDummyCallback);
         }
+#ifdef __vita__
+        {
+            extern void Port_LangInit(void);
+            Port_LangInit();
+        }
+#endif
     }
 }
 

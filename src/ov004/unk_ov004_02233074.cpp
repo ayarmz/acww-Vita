@@ -352,7 +352,7 @@ extern "C" FurnitureManager *sFurnitureManager;
 
 
 static inline BOOL Unk_ov004_02234f30_Is37(FtrActor *m) {
-    if (m->kind == 0x37) {
+    if (m->profile == 0x37) {  // (a bed: its actor's profile, sFtrBedProfile; the DS's offset 0xc, not kind)
         return TRUE;
     }
     return FALSE;

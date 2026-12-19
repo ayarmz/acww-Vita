@@ -13,11 +13,117 @@
 #include "overlay.h"
 #include "plat.h"
 
+#ifdef __vita__
+#include <psp2/io/fcntl.h>
+#include <psp2/apputil.h>
+#include <psp2/kernel/clib.h>
+#include <psp2/kernel/threadmgr.h>
+#include "nitro/fs.h"
+
+extern u32 data_021fea78;
+extern FSArc data_021fea94;
+
+#ifndef ACWW_VITA_NO_BOOT_LOG
+#define BOOT_LOG_RING 16384u
+static char sLogRing[BOOT_LOG_RING];
+static uint32_t sLogWrite = 0;
+static uint32_t sLogRead = 0;
+static volatile int sLogLock = 0;
+static SceUID sLogSem = -1;
+static int sLogThreadInit = 0;
+
+static int boot_log_thread(SceSize args, void *argp) {
+    (void)args;
+    (void)argp;
+    char tmp[1024];
+    for (;;) {
+        sceKernelWaitSema(sLogSem, 1, NULL);
+        for (;;) {
+            uint32_t w = __atomic_load_n(&sLogWrite, __ATOMIC_ACQUIRE);
+            uint32_t r = __atomic_load_n(&sLogRead, __ATOMIC_RELAXED);
+            uint32_t avail = w - r;
+            if (avail == 0) break;
+            if (avail > sizeof(tmp)) avail = sizeof(tmp);
+            uint32_t ridx = r & (BOOT_LOG_RING - 1u);
+            uint32_t first = BOOT_LOG_RING - ridx;
+            if (first > avail) first = avail;
+            memcpy(tmp, sLogRing + ridx, first);
+            if (avail > first) memcpy(tmp + first, sLogRing, avail - first);
+            __atomic_store_n(&sLogRead, r + avail, __ATOMIC_RELEASE);
+
+            SceUID fd = sceIoOpen("ux0:data/acww/boot.log", SCE_O_WRONLY | SCE_O_CREAT | SCE_O_APPEND, 0777);
+            if (fd >= 0) {
+                sceIoWrite(fd, tmp, (SceSize)avail);
+                sceIoClose(fd);
+            }
+        }
+    }
+    return 0;
+}
+
+static void boot_log_reset(void) {
+    SceUID fd = sceIoOpen("ux0:data/acww/boot.log", SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0777);
+    if (fd >= 0) sceIoClose(fd);
+    if (!sLogThreadInit) {
+        sLogThreadInit = 1;
+        sLogSem = sceKernelCreateSema("acww_log_sem", 0, 0, 1, NULL);
+        SceUID th = sceKernelCreateThread("acww_log", boot_log_thread, 0x10000100, 0x4000, 0, 0, NULL);
+        if (th >= 0) sceKernelStartThread(th, 0, NULL);
+    }
+}
+
+static void boot_log(const char *msg) {
+    if (!msg) return;
+    size_t len = strlen(msg);
+    if (len > BOOT_LOG_RING - 2u) len = BOOT_LOG_RING - 2u;
+    if (sLogSem < 0) {
+        SceUID fd = sceIoOpen("ux0:data/acww/boot.log", SCE_O_WRONLY | SCE_O_CREAT | SCE_O_APPEND, 0777);
+        if (fd >= 0) {
+            sceIoWrite(fd, msg, (SceSize)len);
+            sceIoWrite(fd, "\n", 1);
+            sceIoClose(fd);
+        }
+        return;
+    }
+    while (__atomic_test_and_set(&sLogLock, __ATOMIC_ACQUIRE)) {}
+    uint32_t w = __atomic_load_n(&sLogWrite, __ATOMIC_RELAXED);
+    uint32_t r = __atomic_load_n(&sLogRead, __ATOMIC_ACQUIRE);
+    uint32_t free_bytes = BOOT_LOG_RING - (w - r);
+    uint32_t need = (uint32_t)(len + 1u);
+    if (need <= free_bytes) {
+        uint32_t widx = w & (BOOT_LOG_RING - 1u);
+        uint32_t first = BOOT_LOG_RING - widx;
+        if (first > (uint32_t)len) first = (uint32_t)len;
+        memcpy(sLogRing + widx, msg, first);
+        if ((uint32_t)len > first) memcpy(sLogRing, msg + first, (uint32_t)len - first);
+        sLogRing[(w + (uint32_t)len) & (BOOT_LOG_RING - 1u)] = '\n';
+        __atomic_store_n(&sLogWrite, w + need, __ATOMIC_RELEASE);
+    }
+    __atomic_clear(&sLogLock, __ATOMIC_RELEASE);
+    sceKernelSignalSema(sLogSem, 1);
+}
+void host_boot_log(const char *msg) { boot_log(msg); }
+#else
+static void boot_log_reset(void) {}
+static void boot_log(const char *msg) { (void)msg; }
+void host_boot_log(const char *msg) { (void)msg; }
+#endif
+#else
+static void boot_log_reset(void) {}
+static void boot_log(const char *msg) {
+    fprintf(stderr, "%s\n", msg);
+    fflush(stderr);
+}
+void host_boot_log(const char *msg) { boot_log(msg); }
+#endif
+
 int gHostVerbose;
 const char *gHostRomPath;
 
 void host_fatal(const char *msg) {
-    fprintf(stderr, "host: fatal: %s (frame %llu)\n", msg, (unsigned long long)host_frame());
+    char buf[256];
+    snprintf(buf, sizeof buf, "host: fatal: %s (frame %llu)", msg, (unsigned long long)host_frame());
+    boot_log(buf);
     extern void frontend_shutdown(void);
     frontend_shutdown();
     exit(2);
@@ -74,29 +180,68 @@ void NitroStartUp(void);
 void host_vram_init(void);
 #include "guards.h"
 __attribute__((constructor(101))) static void early_init(void) {
+#ifdef __vita__
+    sceClibPrintf("[boot] early_init: start\n");
+#endif
+    fprintf(stderr, "[boot] early_init: start\n");
+    fflush(stderr);
     HostMem_Init();
     host_map_memory();
     host_vram_init();
     host_guards_init();   // (the guard variant: configure_host.py --guards)
     host_highmem_init();  // ACWW_HIGHMEM: the low 4 GB reserved from here on
+#ifdef __vita__
+    sceClibPrintf("[boot] early_init: done\n");
+#endif
+    fprintf(stderr, "[boot] early_init: done\n");
+    fflush(stderr);
 }
 
 static void game_main(void *arg) {
     (void)arg;
+    boot_log("[boot] game_main: NitroStartUp");
     NitroStartUp();  // crt0 calls it before the static initialisers; they ran already (host .init_array)
+#ifdef __vita__
+    {
+        char buf[160];
+        snprintf(buf, sizeof buf, "[boot] post-NitroStartUp: fsInit=%u flag=%#x read=%p read_orig=%p fnt=%#x fat=%#x",
+                 data_021fea78, (unsigned)data_021fea94.flag, (void *)data_021fea94.read,
+                 (void *)data_021fea94.read_orig, data_021fea94.fnt, data_021fea94.fat);
+        boot_log(buf);
+    }
+#endif
+    boot_log("[boot] game_main: NitroMain");
     NitroMain();
     host_fatal("NitroMain returned");
 }
 
 char **gHostArgv;  // (host_reset_system: the program starts again with them)
 int main(int argc, char **argv) {
+#ifdef __vita__
+    extern void host_plat_vita_init(void);
+    host_plat_vita_init();
+    boot_log_reset();
+    {
+        SceAppUtilInitParam au_init;
+        SceAppUtilBootParam au_boot;
+        memset(&au_init, 0, sizeof au_init);
+        memset(&au_boot, 0, sizeof au_boot);
+        sceAppUtilInit(&au_init, &au_boot);  // before card_init/pxi7_init: system language for first start
+    }
+#endif
+    boot_log("[boot] main: start");
     gHostArgv = argv;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "-v")) gHostVerbose = 1;
         else gHostRomPath = argv[i];
     }
+#ifdef __vita__
+    if (!gHostRomPath) gHostRomPath = "ux0:data/acww/rom.nds";
+#endif
     if (!gHostRomPath) { fprintf(stderr, "usage: %s [-v] <rom.nds>\n", argv[0]); return 1; }
+    boot_log("[boot] main: HostOverlay_Init");
     HostOverlay_Init();  // the overlays' variables as they are now (overlay.c)
+    boot_log("[boot] main: card_init");
     card_init(gHostRomPath);
     u32 size;
     const u8 *rom = host_rom(&size);
@@ -107,19 +252,39 @@ int main(int argc, char **argv) {
     memcpy(gHostSysWork.isdReserved, rom + sizeof gHostSysWork.romHeader, 0x170 - sizeof gHostSysWork.romHeader);
     memcpy(gHostSysWork.bootCheckInfo, rom + 0x0c, 4);
     *(volatile u16 *)gHostSysWork.wmBootBuf = 1;
+#ifdef __vita__
+    {
+        const u32 *h = (const u32 *)gHostSysWork.romHeader;
+        char buf[160];
+        snprintf(buf, sizeof buf, "[boot] rom size=%#x fnt=%#x/%#x fat=%#x/%#x",
+                 size, h[0x40 / 4], h[0x44 / 4], h[0x48 / 4], h[0x4c / 4]);
+        boot_log(buf);
+    }
+#endif
+    boot_log("[boot] pxi7_init");
     pxi7_init();
+    boot_log("[boot] render_init");
     render_init();
     host_debug_crash_handlers();  // (melonDS's JIT replaced the SIGSEGV handler)
     extern void frontend_init(const char *argv0);
     extern void frontend_shutdown(void);
+    boot_log("[boot] frontend_init");
     frontend_init(argv[0]);
     atexit(frontend_shutdown);
     // the game's main thread on a stack of its own (os.c: below 4 GB on 64-bit Linux)
     static void *host_sp;
-    enum { MAIN_STACK = 1024 * 1024 };
+#ifdef __vita__
+    // On PS Vita, the main OS thread already has a 4 MB kernel-registered stack (sceUserMainThreadStackSize):
+    // run game_main directly on it instead of switching SP to a memblock (avoids C2-12828-1 on real hardware).
+    boot_log("[boot] game_main direct");
+    game_main(0);
+#else
+    enum { MAIN_STACK = 4 * 1024 * 1024 };  // (vitaGL/GXM draw calls run on this coroutine stack: 1 MB overflowed)
     void *stack = host_stack_alloc(MAIN_STACK);
     if (!stack) host_fatal("no memory for the main thread's stack");
+    boot_log("[boot] host_coro_switch");
     host_coro_switch(&host_sp, host_coro_prepare(stack, MAIN_STACK, game_main, 0));
+#endif
     host_fatal("the game's main thread returned");
 }
 

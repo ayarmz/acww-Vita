@@ -5166,7 +5166,7 @@ decltype(&VillagerTalkRequestReplyTopics::runChosenTopic) data_020d7980 = &Villa
 
 void VillagerTalkRequestReplyTopics::runChosenTopic(TalkTopicMsg *, u32 idx) {
     u8 b;
-    TalkTopicMsg out;
+    TalkTopicMsg out = {};
     if (choiceValues[idx] != NULL) {
         ((VillagerTalk *)this)->setTopicFns((VillagerTalkTopicFns *)choiceValues[idx]);
     } else {

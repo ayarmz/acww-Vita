@@ -40,21 +40,159 @@ SndMgr::SndMgr() {
     keepHeap = 0;
 }
 
+#ifdef __vita__
+#include <stdio.h>
+extern "C" {
+void host_boot_log(const char *msg);
+int Port_LangEur(void);
+void *NNS_SndArcGetSeqArcInfo(s32 idx);
+void *NNS_SndArcGetBankInfo(s32 idx);
+void *NNS_SndArcGetWaveArcInfo(s32 idx);
+void *NNS_SndArcGetSeqInfo(s32 idx);
+void *NNS_SndArcGetFileAddress(u32 idx);
+u32 NNS_SndArcGetFileSize(u32 idx);
+s32 NNS_SndArcReadFile(u32 idx, void *buf, u32 len, u32 offset);
+BOOL NNS_SndArcLoadSeqArc(u32 id, void *heap);
+u8 gVitaVoiceReady = 0;
+u16 gVitaVoiceArc[3] = {4, 5, 6};
+u16 gVitaVoiceBase[3] = {0, 0, 0};
+u16 gVitaVoiceBank[3] = {133, 134, 135};
+u16 gVitaVoiceLen[3] = {59, 59, 69};
+u16 gVitaHouseWaveArc = 9;
+}
+
+static void vita_detect_eur_voices(void) {
+    static const u16 kEurVoiceArc[3] = {4, 5, 6};
+    static const u16 kEurVoiceBank[3] = {133, 134, 135};
+    static const u16 kEurVoiceLen[3] = {59, 59, 69};
+
+    for (int k = 0; k < 3; k++) {
+        u16 arc = kEurVoiceArc[k];
+        u16 bank = kEurVoiceBank[k];
+        u16 len = kEurVoiceLen[k];
+        const u32 *rec = (const u32 *)NNS_SndArcGetSeqArcInfo(arc);
+        if (rec) {
+            u32 fsz = NNS_SndArcGetFileSize(rec[0]);
+            if (fsz >= 0x20u + 12u) {
+                u8 buf[0x20 + 12];
+                if (NNS_SndArcReadFile(rec[0], buf, sizeof(buf), 0) >= (s32)sizeof(buf)) {
+                    u32 cnt = *(const u32 *)(buf + 0x1cu);
+                    if (cnt > 0 && cnt <= 2048u) {
+                        len = (u16)cnt;
+                    }
+                    const u8 *e0 = buf + 0x20u;
+                    if (*(const u32 *)e0 != 0xffffffffu) {
+                        bank = *(const u16 *)(e0 + 4);
+                    }
+                }
+            }
+            if (!NNS_SndArcGetFileAddress(rec[0])) {
+                NNS_SndArcLoadSeqArc(arc, Snd_GetHeap());
+            }
+        }
+        gVitaVoiceArc[k] = arc;
+        gVitaVoiceBase[k] = 0;
+        gVitaVoiceBank[k] = bank;
+        gVitaVoiceLen[k] = len;
+    }
+    gVitaVoiceReady = 1;
+
+    char msg[160];
+    snprintf(msg, sizeof(msg),
+             "[snd] eur voice: (a=4,0+%u,b=%u) (a=5,0+%u,b=%u) (a=6,0+%u,b=%u)",
+             (unsigned)gVitaVoiceLen[0], (unsigned)gVitaVoiceBank[0],
+             (unsigned)gVitaVoiceLen[1], (unsigned)gVitaVoiceBank[1],
+             (unsigned)gVitaVoiceLen[2], (unsigned)gVitaVoiceBank[2]);
+    host_boot_log(msg);
+}
+
+static int vita_read_ssar_banks(s32 arcId, s32 *outB0, s32 *outB1) {
+    *outB0 = -1;
+    *outB1 = -1;
+    const u32 *rec = (const u32 *)NNS_SndArcGetSeqArcInfo(arcId);
+    if (!rec) return 0;
+    u32 fsz = NNS_SndArcGetFileSize(rec[0]);
+    if (fsz < 0x20u + 24u) return 0;
+    u8 buf[0x20 + 24];
+    if (NNS_SndArcReadFile(rec[0], buf, sizeof(buf), 0) < (s32)sizeof(buf)) return 0;
+    u32 cnt = *(const u32 *)(buf + 0x1c);
+    if (cnt < 2u) return 0;
+    const u8 *e0 = buf + 0x20;
+    const u8 *e1 = buf + 0x20 + 12;
+    if (*(const u32 *)e0 != 0xffffffffu) *outB0 = (s32)(*(const u16 *)(e0 + 4));
+    if (*(const u32 *)e1 != 0xffffffffu) *outB1 = (s32)(*(const u16 *)(e1 + 4));
+    return 1;
+}
+
+static void vita_probe_eur_sdat(void) {
+    s32 b207_0 = -1, b207_1 = -1;
+    s32 b209_0 = -1, b209_1 = -1;
+    vita_read_ssar_banks(207, &b207_0, &b207_1);
+    vita_read_ssar_banks(209, &b209_0, &b209_1);
+
+    if (b207_1 >= 0) {
+        const u8 *brec = (const u8 *)NNS_SndArcGetBankInfo(b207_1);
+        if (brec) {
+            u16 wa0 = *(const u16 *)(brec + 4);
+            if (wa0 != 0xffffu) {
+                const u32 *wrec = (const u32 *)NNS_SndArcGetWaveArcInfo((s32)wa0);
+                if (wrec && ((wrec[0] >> 24) & 1u)) {
+                    gVitaHouseWaveArc = wa0;
+                }
+            }
+        }
+    }
+
+    int bk143 = NNS_SndArcGetBankInfo(143) != 0 ? 1 : 0;
+    int bk144 = NNS_SndArcGetBankInfo(144) != 0 ? 1 : 0;
+    int bk178 = NNS_SndArcGetBankInfo(178) != 0 ? 1 : 0;
+    int sq22 = NNS_SndArcGetSeqInfo(22) != 0 ? 1 : 0;
+    int sq45 = NNS_SndArcGetSeqInfo(45) != 0 ? 1 : 0;
+    int sq176 = NNS_SndArcGetSeqInfo(176) != 0 ? 1 : 0;
+    int sq245 = NNS_SndArcGetSeqInfo(245) != 0 ? 1 : 0;
+
+    char msg[192];
+    snprintf(msg, sizeof(msg),
+             "[snd] eur sdat: houseWA=%u ssar207=%d/%d ssar209=%d bk143/144/178=%d/%d/%d seq22/45/176/245=%d/%d/%d/%d",
+             (unsigned)gVitaHouseWaveArc, (int)b207_0, (int)b207_1, (int)b209_1,
+             bk143, bk144, bk178, sq22, sq45, sq176, sq245);
+    host_boot_log(msg);
+}
+#else
+extern "C" void host_boot_log(const char *msg);
+#endif
+
 // heap: the sound heap's memory (size bytes); its first 0x339c bytes become the manager's own sub-heap, the rest the sound
 // system's heap. arcPath: the sound archive's file name.
 void SndMgr::init(void *heap, u32 size, const char *arcPath) {
     subHeap = NULL;
     if (subHeap != NULL) Fatal_Trap();
-    subHeap = NNS_SndHeapCreate(heap, 0x339c);
+#ifdef __vita__
+    const u32 subHeapSize = 0x10000;
+#else
+    const u32 subHeapSize = 0x339c;
+#endif
+    subHeap = NNS_SndHeapCreate(heap, subHeapSize);
     if (subHeap == NULL) Fatal_Trap();
-    Snd_InitSystem((u8 *)heap + 0x339c, size - 0x339c, arcPath, NULL);
+    host_boot_log("[boot] SndMgr: Snd_InitSystem");
+    Snd_InitSystem((u8 *)heap + subHeapSize, size - subHeapSize, arcPath, NULL);
+    host_boot_log("[boot] SndMgr: CaptureThread");
     NNS_SndCaptureCreateThread(CARD_GetThreadPriority() - 1);
     outputMode = 1;
+    host_boot_log("[boot] SndMgr: startOutputEffect");
     startOutputEffect();
     NNS_SndSetMasterVolume(127);
     NNS_SndArcStrmInit(10, Snd_GetHeap());
     NNS_SndStrmHandleInit(&strmHandle);
+#ifdef __vita__
+    if (Port_LangEur()) {
+        vita_detect_eur_voices();
+        vita_probe_eur_sdat();
+    }
+#endif
+    host_boot_log("[boot] SndMgr: Snd_LoadGroup(0)");
     Snd_LoadGroup(0);
+    host_boot_log("[boot] SndMgr: done");
     Snd_InitHandle(&voiceHandle);
     Snd_InitHandle(&seHandle);
     Snd_InitHandle(&bgmHandle);

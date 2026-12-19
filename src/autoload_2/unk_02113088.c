@@ -112,6 +112,7 @@ void OS_CreateThread(OSThread *thread, void (*func)(void *), void *arg, void *st
     thread->linkNext = 0;
     thread->linkPrev = thread->linkNext;
     thread->alarm = 0;
+    if (prio == 3) { extern void host_boot_log(const char *); host_boot_log("[boot] CreateThread: RestoreIrq"); }
     OS_RestoreInterrupts(e);
 }
 

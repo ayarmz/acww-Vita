@@ -83,7 +83,7 @@ struct FxVec3 : VecFx32Copy {
 #include "proto/main/unk_020b0e60.h"
 #include "proto/main/unk_0204cc1c.h"
 
-#ifndef HOST64
+#if !defined(HOST64) && !defined(__vita__)
 // the DS layout (the 32-bit host build keeps it)
 #define FTR_AT(m, o) static_assert(__builtin_offsetof(FtrActor, m) == o, "FtrActor::" #m)
 FTR_AT(modelSlot, 0x12e);

@@ -33,6 +33,14 @@ void NNS_SndPlayerSetTrackPan(void *p, u32 a, s32 b);
 void NNS_SndPlayerSetTempoRatio(void *p, s32 v);
 void NNS_SndPlayerReadVariable(void *p, u32 a, void *out);
 void NNS_SndHeapLoadState(void *a, u32 b);
+#ifdef __vita__
+#include <stdio.h>
+int Port_LangEur(void);
+void *NNS_SndArcGetSeqArcSeqParam(u32 seqArc, u32 idx);
+BOOL NNS_SndArcLoadBank(u32 id, void *heap);
+BOOL NNS_SndArcLoadSeqArc(u32 id, void *heap);
+void host_boot_log(const char *msg);
+#endif
 s32 FX_Div(s32 a, s32 b);
 
 s32 Snd_DistanceToVolume(s32 x);
@@ -301,24 +309,73 @@ extern "C" u8 *MelodyPlayer_GetPattern(MelodyPlayer *c) {
     return c->pat;
 }
 
+#ifdef __vita__
+static inline u32 Vita_MapMelodySeqArc(u32 id) {
+    if (Port_LangEur() && id >= 4u && id <= 215u) {
+        return id + 15u;
+    }
+    return id;
+}
+
+static void Melody_LoadSeqArcAndBanks(u32 seqArcId, u32 bankFallback, void *heap) {
+    NNS_SndArcLoadSeqArc(seqArcId, heap);
+    void *param1 = NNS_SndArcGetSeqArcSeqParam(seqArcId, 1);
+    void *param0 = NNS_SndArcGetSeqArcSeqParam(seqArcId, 0);
+    u32 bank1 = param1 ? (u32)(*(const u16 *)param1)
+                       : (param0 ? (u32)(*(const u16 *)param0) : bankFallback);
+    if (!NNS_SndArcLoadBank(bank1, heap)) {
+        char msg[96];
+        snprintf(msg, sizeof(msg), "[snd] Melody LoadBank(%u) ssar=%u FAILED",
+                 (unsigned)bank1, (unsigned)seqArcId);
+        host_boot_log(msg);
+    }
+    if (param0) {
+        u32 bank0 = (u32)(*(const u16 *)param0);
+        if (bank0 != bank1) {
+            NNS_SndArcLoadBank(bank0, heap);
+        }
+    }
+}
+
+static void MelodyPlayer_LoadSeqArcAndBank(u32 seqArcId, u32 bankFallback) {
+    void *h = gSndMgr.subHeap;
+    NNS_SndHeapLoadState(h, 0);
+    Melody_LoadSeqArcAndBanks(seqArcId, bankFallback, h);
+}
+#endif
+
 // MelodyPlayer: start by index with a given pattern (400 = special)
 extern "C" void MelodyPlayer_PlayPattern(MelodyPlayer *c, u32 v, u8 *pat) {
     u32 w;
     c->b3c = 1;
     c->b39 = -1;
     if (v == 400) {
+#ifdef __vita__
+        MelodyTrack_Start(&c->b, Vita_MapMelodySeqArc(0xd3), pat);
+#else
         MelodyTrack_Start(&c->b, 0xd3, pat);
+#endif
         return;
     }
     if (v < 200) {
-        MelodyPlayer_LoadBank(c, v + 0x1df);
+#ifdef __vita__
+        w = Vita_MapMelodySeqArc(v + 4);
+        MelodyPlayer_LoadSeqArcAndBank(w, v + 0x1df);
+#else
         w = v + 4;
+        MelodyPlayer_LoadBank(c, v + 0x1df);
         MelodyPlayer_LoadSeqArc(c, w);
+#endif
         MelodyTrack_Start(&c->b, w, pat);
     } else {
-        MelodyPlayer_LoadBank(c, v + 0x1ad);
+#ifdef __vita__
+        w = Vita_MapMelodySeqArc(v - 0x2e);
+        MelodyPlayer_LoadSeqArcAndBank(w, v + 0x1ad);
+#else
         w = v - 0x2e;
+        MelodyPlayer_LoadBank(c, v + 0x1ad);
         MelodyPlayer_LoadSeqArc(c, w);
+#endif
         MelodyTrack_Start(&c->b, w, pat);
     }
 }
@@ -329,14 +386,24 @@ extern "C" void MelodyPlayer_Play(MelodyPlayer *c, u32 v) {
     c->b3c = 1;
     c->b39 = -1;
     if (v < 200) {
-        MelodyPlayer_LoadBank(c, v + 0x1df);
+#ifdef __vita__
+        w = Vita_MapMelodySeqArc(v + 4);
+        MelodyPlayer_LoadSeqArcAndBank(w, v + 0x1df);
+#else
         w = v + 4;
+        MelodyPlayer_LoadBank(c, v + 0x1df);
         MelodyPlayer_LoadSeqArc(c, w);
+#endif
         MelodyTrack_Start(&c->b, w, c->pat);
     } else {
-        MelodyPlayer_LoadBank(c, v + 0x1ad);
+#ifdef __vita__
+        w = Vita_MapMelodySeqArc(v - 0x2e);
+        MelodyPlayer_LoadSeqArcAndBank(w, v + 0x1ad);
+#else
         w = v - 0x2e;
+        MelodyPlayer_LoadBank(c, v + 0x1ad);
         MelodyPlayer_LoadSeqArc(c, w);
+#endif
         MelodyTrack_Start(&c->b, w, c->pat);
     }
 }
@@ -347,9 +414,14 @@ extern "C" void MelodyPlayer_PlayRandom(MelodyPlayer *c, u32 v) {
     c->b3c = 1;
     c->b39 = -1;
     if (v > 200) return;
-    MelodyPlayer_LoadBank(c, v + 0x1df);
+#ifdef __vita__
+    w = Vita_MapMelodySeqArc(v + 4);
+    MelodyPlayer_LoadSeqArcAndBank(w, v + 0x1df);
+#else
     w = v + 4;
+    MelodyPlayer_LoadBank(c, v + 0x1df);
     MelodyPlayer_LoadSeqArc(c, w);
+#endif
     c->b3b = SndMgr_Rand(&gSndMgr, 0x30);
     MelodyTrack_Start(&c->b, w, (u8 *)sMelodyPresetPatterns[c->b3b]);
 }
@@ -403,8 +475,13 @@ extern "C" void MelodyPlayer_PlayAt(MelodyPlayer *c, VecFx32 *pos, u32 mode) {
     default:
         return;
     }
+#ifdef __vita__
+    b = Vita_MapMelodySeqArc(b);
+    MelodyPlayer_LoadSeqArcAndBank(b, a);
+#else
     MelodyPlayer_LoadBank(c, a);
     MelodyPlayer_LoadSeqArc(c, b);
+#endif
     MelodyTrack_Start(&c->b, b, c->pat);
 }
 
@@ -426,6 +503,9 @@ extern "C" u8 MelodyPlayer_IsPlaying(MelodyPlayer *c) {
 
 // set the instrument (sequence archive) of track A
 extern "C" void MelodyPlayer_SetInstrument(MelodyPlayer *c, u16 v) {
+#ifdef __vita__
+    v = (u16)Vita_MapMelodySeqArc(v);
+#endif
     MelodyTrack_SetInstrument(&c->a, v);
 }
 
@@ -473,6 +553,9 @@ extern "C" void MelodyBeat_Start(MelodyBeat *self, u16 id) {
     void *h;
     u32 ok;
     if (c->b3c == 1) return;
+#ifdef __vita__
+    id = (u16)Vita_MapMelodySeqArc(id);
+#endif
     Snd_StopHandle(self, 0);
     c->b3c = 2;
     data_021f5c28 = self->id;
@@ -502,8 +585,12 @@ extern "C" void MelodyBeat_Start(MelodyBeat *self, u16 id) {
     }
     {
         u32 sid = self->id;
+#ifdef __vita__
+        Melody_LoadSeqArcAndBanks(sid, sid + 0x1db, h);
+#else
         NNS_SndArcLoadSeqArc(sid, h);
         NNS_SndArcLoadBank(sid + 0x1db, h);
+#endif
     }
 }
 

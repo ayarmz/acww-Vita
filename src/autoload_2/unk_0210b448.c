@@ -4,6 +4,10 @@
 #include "proto/autoload_2/unk_0210b1b0.h"
 #include "proto/autoload_2/unk_0210b448.h"
 #include "proto/autoload_2/unk_02119434.h"
+#ifdef __vita__
+#include <stdio.h>
+extern void host_boot_log(const char *msg);
+#endif
 // NNS sound library (NitroSystem snd): sound archive access (NNSSndArc: SDAT header, FAT, INFO/SYMB blocks,
 // load from file via FS) and the sound heap (NNSSndHeap, a frame heap with save/load-state levels and free
 // callbacks), autoload_2 0x0210b448-0x0210c084, with the current archive pointer (autoload_3 .bss 0x021fbd68). The end
@@ -336,6 +340,22 @@ BOOL NNS_SndArcSetup(Arc *arc, void *heap, BOOL loadSymb)
             }
         }
     }
+#ifdef __vita__
+    if (arc->info) {
+        const u8 *info = (const u8 *)arc->info;
+        u32 n_seq = *(const u32 *)(info + 0x08) ? *(const u32 *)(info + *(const u32 *)(info + 0x08)) : 0;
+        u32 n_seqarc = *(const u32 *)(info + 0x0c) ? *(const u32 *)(info + *(const u32 *)(info + 0x0c)) : 0;
+        u32 n_bank = *(const u32 *)(info + 0x10) ? *(const u32 *)(info + *(const u32 *)(info + 0x10)) : 0;
+        u32 n_wa = *(const u32 *)(info + 0x14) ? *(const u32 *)(info + *(const u32 *)(info + 0x14)) : 0;
+        u32 n_grp = *(const u32 *)(info + 0x1c) ? *(const u32 *)(info + *(const u32 *)(info + 0x1c)) : 0;
+        char msg[160];
+        snprintf(msg, sizeof(msg),
+                 "[snd] arc info=%u fat=%u seq=%u seqarc=%u bank=%u wa=%u grp=%u",
+                 (unsigned)arc->infoSize, (unsigned)arc->fatSize,
+                 (unsigned)n_seq, (unsigned)n_seqarc, (unsigned)n_bank, (unsigned)n_wa, (unsigned)n_grp);
+        host_boot_log(msg);
+    }
+#endif
     return 1;
 }
 

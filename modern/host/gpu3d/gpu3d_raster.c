@@ -10,6 +10,18 @@
 #include "gpu3d_internal.h"
 #include "gpu3d_tex.h"
 
+#ifdef ACWW_VITAGL_RENDER
+void g3_render(void) {}
+const u32 *g3_frame_lines(void) { return 0; }
+int g3_raster_pixel_polygon(int x, int y) { (void)x; (void)y; return -1; }
+u32 g3_raster_depth(int x, int y) { (void)x; (void)y; return 0; }
+void g3_raster_diagnostics(int on) { (void)on; }
+int gpu3d_pixel_polygon(int x, int y, Gpu3dPolyInfo *info) { (void)x; (void)y; (void)info; return 0; }
+void gpu3d_set_diagnostics(int on) { (void)on; }
+int gpu3d_use_wgpu(void *device, void *queue, int scale, int readback) { (void)device; (void)queue; (void)scale; (void)readback; return 0; }
+void *gpu3d_wgpu_picture(void) { return 0; }
+#else
+
 enum { W = 256, H = 192 };
 static u32 sFrameBuf[2][W * H];
 static int sShown;
@@ -563,6 +575,14 @@ int gpu3d_use_wgpu(void *device, void *queue, int scale, int readback) {
     return 1;
 }
 void *gpu3d_wgpu_picture(void) { return g3w_picture(); }
+static inline void gpu3d_now(struct timespec *ts) {
+#ifdef __vita__
+    clock_gettime(CLOCK_MONOTONIC, ts);
+#else
+    timespec_get(ts, TIME_UTC);
+#endif
+}
+
 void g3_render(void) {
     static int timing = -1;
     struct timespec t0, t1;
@@ -570,7 +590,7 @@ void g3_render(void) {
         timing = getenv("ACWW_GPU3D_TIMING") != 0;
         (void)timing_report;
     }
-    if (timing) timespec_get(&t0, TIME_UTC);
+    if (timing) gpu3d_now(&t0);
     sR = &gG3Render;
     g3_tex_setup();
     if (sWgpu)  // (the GPU's rasteriser: gpu3d_wgpu.c)
@@ -585,7 +605,7 @@ void g3_render(void) {
     sShown ^= 1;
     if (!sWgpu || sWgpuReadback) memcpy(sFrameBuf[sShown], sColor, sizeof sColor);
     if (timing) {
-        timespec_get(&t1, TIME_UTC);
+        gpu3d_now(&t1);
         double ns = (t1.tv_sec - t0.tv_sec) * 1e9 + (t1.tv_nsec - t0.tv_nsec);
         sRenderNs += ns;
         if (ns > sRenderMax) sRenderMax = ns;
@@ -617,3 +637,4 @@ int gpu3d_pixel_polygon(int x, int y, Gpu3dPolyInfo *info) {
     return 1;
 }
 void gpu3d_set_diagnostics(int on) { sDiag = on; }
+#endif

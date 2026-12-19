@@ -11,6 +11,16 @@
 #include "proto/autoload_2/unk_020ee98c.h"
 #include "proto/autoload_2/unk_020ef150.h"
 #include "proto/autoload_2/unk_0210c084.h"
+#ifdef __vita__
+#include <stdio.h>
+extern "C" {
+void host_boot_log(const char *msg);
+extern u8 gVitaVoiceReady;
+extern u16 gVitaVoiceArc[3];
+extern u16 gVitaVoiceBase[3];
+extern u16 gVitaVoiceLen[3];
+}
+#endif
 
 struct SndEnt {
     u16 a;
@@ -139,7 +149,30 @@ extern "C" void SndMgr_PlayVoice(SndMgr *self, s32 a, u8 x, s32 y) {
             break;
         }
     }
+#ifdef __vita__
+    if (gVitaVoiceReady && a >= 207 && a < 500) {
+        int slot;
+        u32 syl;
+        if (a < 302) {
+            slot = 0;
+            syl = (u32)(a - 207);
+        } else if (a < 397) {
+            slot = 1;
+            syl = (u32)(a - 302);
+        } else {
+            slot = 2;
+            syl = (u32)(a - 397);
+        }
+        if (gVitaVoiceLen[slot] > 0 && syl >= gVitaVoiceLen[slot]) {
+            syl = gVitaVoiceLen[slot] - 1;
+        }
+        Snd_StartSeqArc((u16)(gVitaVoiceBase[slot] + syl), gVitaVoiceArc[slot], &self->voiceHandle);
+    } else {
+        Snd_StartSeqArc((u16)(a % 1000), (u16)(a / 1000), &self->voiceHandle);
+    }
+#else
     Snd_StartSeqArc((u16)(a % 1000), (u16)(a / 1000), &self->voiceHandle);
+#endif
     if (isSet(self->voiceHandle.p)) {
         NNS_SndPlayerSetVolume(&self->voiceHandle, x);
         NNS_SndPlayerSetTrackPitch(&self->voiceHandle, 15, y);
@@ -147,7 +180,19 @@ extern "C" void SndMgr_PlayVoice(SndMgr *self, s32 a, u8 x, s32 y) {
 }
 
 extern "C" void SndMgr_LoadBank(SndMgr *self, u32 bankNo) {
+#ifdef __vita__
+    if (!NNS_SndArcLoadBank(bankNo, Snd_GetHeap())) {
+        static int s_bank_err = 0;
+        if (s_bank_err < 8) {
+            s_bank_err++;
+            char msg[96];
+            snprintf(msg, sizeof(msg), "[snd] LoadBank(%u) FAILED", (unsigned)bankNo);
+            host_boot_log(msg);
+        }
+    }
+#else
     NNS_SndArcLoadBank(bankNo, Snd_GetHeap());
+#endif
 }
 
 extern "C" u16 SndMgr_Rand(SndMgr *self, u32 n) {

@@ -486,10 +486,16 @@ BOOL BmgReader::readText() {
     u8 *a = getBuffer();
     u32 b = getBufferSize();
     u32 off = textOffset + 8;
-    if (b >= textSize) {
+    if (b == 0) {
+        return FALSE;
+    }
+    if (textSize >= b) {
+        b = b - 1;
+    } else {
         b = textSize;
     }
     File_ReadRange(&file, a, b, sBmgInfHeader.size + 0x20 + off);
+    a[b] = 0;
     return TRUE;
 }
 
@@ -1632,17 +1638,25 @@ extern "C" void Input_StoreMode(void) {
 }
 
 extern "C" BOOL Input_IsKeyBlocked(void) {
+#ifdef __vita__
+    return FALSE;
+#else
     if (sInputLocked && !sInputButtonMode) {
         return TRUE;
     }
     return FALSE;
+#endif
 }
 
 extern "C" BOOL Input_IsTouchBlocked(void) {
+#ifdef __vita__
+    return FALSE;
+#else
     if (sInputLocked && sInputButtonMode) {
         return TRUE;
     }
     return FALSE;
+#endif
 }
 
 MsgQuery::MsgQuery() : mode(0) {

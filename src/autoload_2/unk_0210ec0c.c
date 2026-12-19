@@ -266,16 +266,32 @@ void *NNSi_SndSeqArcGetSeqInfo(ArcTbl *t, s32 i)
     return &t->ent[i];
 }
 
+// empty capture effect (effect 0)
+#ifdef __vita__
+volatile int g_vita_audio_mono = 0;
+#endif
+
 // NNS_SndCaptureStartEffect-like (select effect and start the capture)
 void NNS_SndCaptureStartOutputEffect(void *a, u32 b, s32 effect)
 {
     NNS_SndCaptureChangeOutputEffect(effect);
+#ifdef __vita__
+    (void)a;
+    (void)b;
+    return;
+#else
     NNS_SndCaptureStartEffect(a, b, 0, 32000, 2, OutputEffectCallback, &data_0213bf10);
+#endif
 }
 
 // NNS_SndCaptureSetEffect-like (select effect 0..3, clear state)
 void NNS_SndCaptureChangeOutputEffect(s32 effect)
 {
+#ifdef __vita__
+    data_0213bf10.type = effect;
+    g_vita_audio_mono = (effect == 3) ? 1 : 0;
+    return;
+#else
     u32 irq;
     volatile u16 zero;
     if (effect == data_0213bf10.type) return;
@@ -304,6 +320,7 @@ void NNS_SndCaptureChangeOutputEffect(s32 effect)
     OS_RestoreInterrupts(irq);
     if (effect != 1) return;
     SND_SetSurroundDecay(0x3000);
+#endif
 }
 
 // NNSi_SndCaptureCallback-like (pre callback, effect, post callback, flush)

@@ -24,7 +24,7 @@ static u32 sOffset[9];
 static u8 (*sBanksBlock)[BANK_TOTAL];  // (allocated by host_vram_init: include/host_mem.h)
 #define sBanks (*sBanksBlock)
 #else
-static u8 sBanks[BANK_TOTAL] __attribute__((aligned(0x20000)));
+static u8 sBanks[BANK_TOTAL] __attribute__((aligned(0x1000)));
 #endif
 static u8 sCnt[9];
 
@@ -43,11 +43,11 @@ static const struct { u32 base, size, align; } kWindows[] = {
 #if HOST_MEM_RUNTIME_ALIGN
 static u8 *sWinMem[NWIN];  // (allocated by host_vram_init)
 #else
-static u8 sWinBgA[0x80000] __attribute__((aligned(0x80000)));
-static u8 sWinBgB[0x20000] __attribute__((aligned(0x20000)));
-static u8 sWinObjA[0x40000] __attribute__((aligned(0x40000)));
-static u8 sWinObjB[0x20000] __attribute__((aligned(0x20000)));
-static u8 sWinLcdc[0xa4000] __attribute__((aligned(0x20000)));
+static u8 sWinBgA[0x80000] __attribute__((aligned(0x1000)));
+static u8 sWinBgB[0x20000] __attribute__((aligned(0x1000)));
+static u8 sWinObjA[0x40000] __attribute__((aligned(0x1000)));
+static u8 sWinObjB[0x20000] __attribute__((aligned(0x1000)));
+static u8 sWinLcdc[0xa4000] __attribute__((aligned(0x1000)));
 static u8 *const sWinMem[NWIN] = {sWinBgA, sWinBgB, sWinObjA, sWinObjB, sWinLcdc};
 #endif
 
@@ -105,28 +105,92 @@ static int granule(u32 a) {
 }
 
 // the windows' contents back into the banks that show there
+static u32 sBankGen[9] = {1, 1, 1, 1, 1, 1, 1, 1, 1};
+static u32 sTexVramGen = 1;
+#ifdef __vita__
+#include <arm_neon.h>
+static u32 vram_granule_diff(const u8 *a, const u8 *b) {
+    for (u32 off = 0; off < GRANULE; off += 64) {
+        uint32x4_t d0 = veorq_u32(vld1q_u32((const uint32_t *)(a + off)),      vld1q_u32((const uint32_t *)(b + off)));
+        uint32x4_t d1 = veorq_u32(vld1q_u32((const uint32_t *)(a + off + 16)), vld1q_u32((const uint32_t *)(b + off + 16)));
+        uint32x4_t d2 = veorq_u32(vld1q_u32((const uint32_t *)(a + off + 32)), vld1q_u32((const uint32_t *)(b + off + 32)));
+        uint32x4_t d3 = veorq_u32(vld1q_u32((const uint32_t *)(a + off + 48)), vld1q_u32((const uint32_t *)(b + off + 48)));
+        uint32x4_t o = vorrq_u32(vorrq_u32(d0, d1), vorrq_u32(d2, d3));
+        uint32x2_t o2 = vorr_u32(vget_low_u32(o), vget_high_u32(o));
+        if (vget_lane_u32(vpmax_u32(o2, o2), 0) != 0) return off;
+    }
+    return GRANULE;
+}
+#else
+static inline u32 vram_granule_diff(const u8 *a, const u8 *b) { return memcmp(a, b, GRANULE) != 0 ? 0u : GRANULE; }
+#endif
+u32 host_vram_bank_gen(int i) { return (i >= 0 && i < 9) ? sBankGen[i] : 0; }
 void host_vram_flush(void) {
-    for (int g = 0; g < NGRAN; g++)
-        if (sGran[g].bank >= 0) memcpy(sBanks + sOffset[sGran[g].bank] + sGran[g].off, sGran[g].win, GRANULE);
+    for (int g = 0; g < NGRAN; g++) {
+        if (sGran[g].bank >= 0) {
+            u8 *dst = sBanks + sOffset[sGran[g].bank] + sGran[g].off;
+            u32 off = vram_granule_diff(dst, sGran[g].win);
+            if (off < GRANULE) {
+                memcpy(dst + off, sGran[g].win + off, GRANULE - off);
+                sBankGen[sGran[g].bank]++;
+                if (sGran[g].bank < 7) sTexVramGen++;
+            }
+        }
+    }
 }
 
 static void remap(void) {
-    host_vram_flush();
-    for (int g = 0; g < NGRAN; g++) sGran[g].bank = -1;
+    // Only the granules whose mapping changed are written back / reloaded (a VRAMCNT write used to copy all of VRAM twice).
+    static struct { s32 bank; u32 off; } nw[NGRAN];
+    for (int g = 0; g < NGRAN; g++) nw[g].bank = -1;
     for (int i = 0; i < 9; i++) {
         u32 a = bank_address(i, sCnt[i]);
         if (!a) continue;
         for (u32 off = 0; off < kSize[i]; off += GRANULE) {
             int g = granule(a + off);
             if (g < 0) { fprintf(stderr, "vram: bank %c at %08x outside the windows\n", 'A' + i, a + off); continue; }
-            sGran[g].bank = i;
-            sGran[g].off = off;
+            nw[g].bank = i;
+            nw[g].off = off;
         }
     }
-    for (int g = 0; g < NGRAN; g++) {
-        if (sGran[g].bank >= 0) memcpy(sGran[g].win, sBanks + sOffset[sGran[g].bank] + sGran[g].off, GRANULE);
+    for (int g = 0; g < NGRAN; g++) {  // pass 1: write back what leaves
+        if (sGran[g].bank >= 0 && (sGran[g].bank != nw[g].bank || sGran[g].off != nw[g].off)) {
+            u8 *dst = sBanks + sOffset[sGran[g].bank] + sGran[g].off;
+            u32 off = vram_granule_diff(dst, sGran[g].win);
+            if (off < GRANULE) {
+                memcpy(dst + off, sGran[g].win + off, GRANULE - off);
+                sBankGen[sGran[g].bank]++;
+                if (sGran[g].bank < 7) sTexVramGen++;
+            }
+        }
+    }
+    for (int g = 0; g < NGRAN; g++) {  // pass 2: load what arrives
+        if (sGran[g].bank == nw[g].bank && (nw[g].bank < 0 || sGran[g].off == nw[g].off)) continue;
+        sGran[g].bank = nw[g].bank;
+        sGran[g].off = nw[g].off;
+        if (nw[g].bank >= 0) memcpy(sGran[g].win, sBanks + sOffset[nw[g].bank] + nw[g].off, GRANULE);
         else memset(sGran[g].win, 0, GRANULE);
     }
+}
+
+u32 host_vram_tex_gen(void) { return sTexVramGen; }
+
+void *host_vram_lcdc_direct(unsigned int addr, unsigned int len) {
+    if (addr >= 0x06800000u && addr < 0x06800000u + BANK_TOTAL) {
+        u32 off = addr - 0x06800000u;
+        u32 end = off + len;
+        if (end > BANK_TOTAL) end = BANK_TOTAL;
+        for (int i = 0; i < 9; i++) {
+            u32 b0 = sOffset[i];
+            u32 b1 = b0 + kSize[i];
+            if (off < b1 && end > b0) {
+                sBankGen[i]++;
+                if (i < 7) sTexVramGen++;
+            }
+        }
+        return sBanks + off;
+    }
+    return HostVram_CpuPtr(addr);
 }
 
 // VRAMCNT_A..I: 0x04000240-0x04000246, 0x04000248-0x04000249 (0x04000247 is WRAMCNT)
@@ -135,6 +199,8 @@ void host_vram_control(u32 addr, u8 value) {
     if (i < 0 || i > 8 || addr == 0x04000247) return;
     if (sCnt[i] == value) return;
     sCnt[i] = value;
+    sBankGen[i]++;
+    if (i < 7) sTexVramGen++;
     remap();
 }
 

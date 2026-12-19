@@ -23,6 +23,12 @@ extern "C" {
 #endif
 
 void gpu3d_reset(void);
+#ifdef ACWW_VITAGL_RENDER
+// Native PS Vita 16:9 wide view (960x544): 340x192 DS virtual canvas around the centered 256x192 2D HUD
+enum { GPU3D_WIDE_X = 42, GPU3D_WIDE_Y = 0 };
+#else
+enum { GPU3D_WIDE_X = 0, GPU3D_WIDE_Y = 0 };
+#endif
 // register writes, addresses as on the DS: the GX FIFO and command ports (0x04000400-0x040005ff, 32-bit), GXSTAT
 // (0x04000600, 32-bit), DISP3DCNT (0x04000060), the rendering registers 0x04000320-0x040003bf and 0x04000610
 // (16-bit halves), POWCNT1 (0x04000304: the geometry and rendering engines' enables), VRAMCNT A-G (0x04000240-

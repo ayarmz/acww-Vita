@@ -279,16 +279,18 @@ void TalkRenderProcessor::dispatchTag() {
     s32 i = tag.group;
     Unk_020ddc64_Fn f = 0;
     if (i == 0xff) f = &TalkRenderProcessor::tagGroupFf;
-    else if (i < 12) f = tbl[i];
+    else if (i >= 0 && i < 12) f = tbl[i];
     if (f != 0) (this->*f)();
 }
 void TalkRenderProcessor::tagGroup00() {
     static Unk_020ddc64_Fn tbl[11] = { &TalkRenderProcessor::tagGlyph0, &TalkRenderProcessor::tagGlyph1, 0, 0, 0, 0, &TalkRenderProcessor::tagGlyph6, &TalkRenderProcessor::tagGlyph7, &TalkRenderProcessor::tagGlyph8, 0, 0 };
+    if ((u32)tag.id >= 11) return;
     Unk_020ddc64_Fn f = tbl[tag.id];
-    (this->*f)();
+    if (f != 0) (this->*f)();
 }
 void TalkRenderProcessor::tagGroup01() {
     static Unk_020ddc64_Fn tbl[17] = { 0, 0, 0, 0, 0, 0, &TalkRenderProcessor::tagGreeting, &TalkRenderProcessor::tagGreetingEnd, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+    if ((u32)tag.id >= 17) return;
     Unk_020ddc64_Fn f = tbl[tag.id];
     if (f != 0) (this->*f)();
 }
@@ -297,11 +299,13 @@ void TalkRenderProcessor::tagGroup02() {
 }
 void TalkRenderProcessor::tagGroup04() {
     static Unk_020ddc64_Fn tbl[35] = { &TalkRenderProcessor::tagPlayerName, &TalkRenderProcessor::tagSpeakerName, &TalkRenderProcessor::tagCatchphrase, &TalkRenderProcessor::tagTownName, &TalkRenderProcessor::tagYear, &TalkRenderProcessor::tagMonth, &TalkRenderProcessor::tagDay, &TalkRenderProcessor::tagWeekday, &TalkRenderProcessor::tagHour, &TalkRenderProcessor::tagMinute, &TalkRenderProcessor::tagNumber1714, &TalkRenderProcessor::tagFriendName, &TalkRenderProcessor::tagEnemyName, &TalkRenderProcessor::tagRandomVillagerName, &TalkRenderProcessor::tagOtherResidentName, &TalkRenderProcessor::tagSlot0, &TalkRenderProcessor::tagSlot1, &TalkRenderProcessor::tagSlot2, &TalkRenderProcessor::tagSlot3, &TalkRenderProcessor::tagSlot4, &TalkRenderProcessor::tagSlot5, &TalkRenderProcessor::tagSlot6, &TalkRenderProcessor::tagSlot7, &TalkRenderProcessor::tagSlot8, &TalkRenderProcessor::tagSlot9, &TalkRenderProcessor::tagSlot10, &TalkRenderProcessor::tagNamedSlot0, &TalkRenderProcessor::tagNamedSlot1, &TalkRenderProcessor::tagNamedSlot2, &TalkRenderProcessor::tagNamedSlot3, &TalkRenderProcessor::tagImpression, &TalkRenderProcessor::tagNickname, 0, &TalkRenderProcessor::tagCompliment, &TalkRenderProcessor::tagTrend };
+    if ((u32)tag.id >= 35) return;
     Unk_020ddc64_Fn f = tbl[tag.id];
     if (f != 0) (this->*f)();
 }
 void TalkRenderProcessor::tagGroup0b() {
     static Unk_020ddc64_Fn tbl[20] = { 0, &TalkRenderProcessor::tagArticleMode1, &TalkRenderProcessor::tagArticleMode2, 0, &TalkRenderProcessor::tagSelectByPlayerGender, &TalkRenderProcessor::tagSlotForm0, &TalkRenderProcessor::tagSlotForm1, &TalkRenderProcessor::tagSlotForm2, &TalkRenderProcessor::tagSlotForm3, &TalkRenderProcessor::tagSlotForm4, &TalkRenderProcessor::tagSlotForm5, &TalkRenderProcessor::tagSlotForm6, &TalkRenderProcessor::tagSlotForm7, &TalkRenderProcessor::tagSlotForm8, &TalkRenderProcessor::tagSlotForm9, &TalkRenderProcessor::tagSlotForm10, &TalkRenderProcessor::tagNamedSlotForm0, &TalkRenderProcessor::tagNamedSlotForm1, &TalkRenderProcessor::tagNamedSlotForm2, &TalkRenderProcessor::tagNamedSlotForm3 };
+    if ((u32)tag.id >= 20) return;
     Unk_020ddc64_Fn f = tbl[tag.id];
     if (f != 0) (this->*f)();
 }
@@ -311,6 +315,7 @@ typedef void (TalkRenderProcessor::*Unk_0206bd88_Fn)();
 
 void TalkRenderProcessor::tagGroupFf() {
     static Unk_0206bd88_Fn tbl[3] = { 0, 0, &TalkRenderProcessor::tagAltText };
+    if ((u32)tag.id >= 3) return;
     Unk_0206bd88_Fn f = tbl[tag.id];
     if (f != 0) (this->*f)();
 }
@@ -872,10 +877,12 @@ void TalkParser::dispatchTag() {
     Fn fn = 0;
     if (id == 0xff) {
         fn = &TalkParser::tagGroupFf;
-    } else if (id < 12) {
+    } else if (id >= 0 && id < 12) {
         fn = tbl[id];
     }
-    (this->*fn)();
+    if (fn != 0) {
+        (this->*fn)();
+    }
 }
 
 // ======== unk_0206a198.cpp ========
@@ -894,8 +901,9 @@ void TalkParser::tagGroup00()
         &TalkParser::tagNop,
         &TalkParser::tagNop,
     };
+    if ((u32)tag.id >= 11) return;
     void (TalkParser::*f)() = tbl[tag.id];
-    (this->*f)();
+    if (f != 0) (this->*f)();
 }
 void TalkParser::tagGroup01()
 {
@@ -918,8 +926,9 @@ void TalkParser::tagGroup01()
         &TalkParser::tagSignal4,
         &TalkParser::tagAutoAdvance,
     };
+    if ((u32)tag.id >= 17) return;
     void (TalkParser::*f)() = tbl[tag.id];
-    (this->*f)();
+    if (f != 0) (this->*f)();
 }
 void TalkParser::tagGroup02()
 {
@@ -933,7 +942,9 @@ void TalkParser::tagGroup02()
         &TalkParser::tagChoice4B,
         &TalkParser::tagChoice5B,
     };
+    if ((u32)tag.id >= 8) return;
     void (TalkParser::*f)() = tbl[tag.id];
+    if (f == 0) return;
     if (choiceDeferred) {
         choiceDeferred = 0;
         (this->*f)();
@@ -952,8 +963,9 @@ void TalkParser::tagGroup03()
         &TalkParser::tagAction3,
         &TalkParser::tagAction4,
     };
+    if ((u32)tag.id >= 5) return;
     void (TalkParser::*f)() = tbl[tag.id];
-    (this->*f)();
+    if (f != 0) (this->*f)();
 }
 void TalkParser::tagGroup04()
 {
@@ -994,8 +1006,9 @@ void TalkParser::tagGroup04()
         &TalkParser::tagCompliment,
         &TalkParser::tagTrend,
     };
+    if ((u32)tag.id >= 35) return;
     void (TalkParser::*f)() = tbl[tag.id];
-    (this->*f)();
+    if (f != 0) (this->*f)();
 }
 void TalkParser::tagGroup05()
 {
@@ -1009,8 +1022,9 @@ void TalkParser::tagGroup05()
         &TalkParser::tagNop,
         &TalkParser::tagNop,
     };
+    if ((u32)tag.id >= 8) return;
     void (TalkParser::*f)() = tbl[tag.id];
-    (this->*f)();
+    if (f != 0) (this->*f)();
 }
 void TalkParser::tagGroup06()
 {
@@ -1030,8 +1044,9 @@ void TalkParser::tagGroup06()
         &TalkParser::tagBranchVisitor,
         &TalkParser::tagBranchSpecies,
     };
+    if ((u32)tag.id >= 14) return;
     void (TalkParser::*f)() = tbl[tag.id];
-    (this->*f)();
+    if (f != 0) (this->*f)();
 }
 void TalkParser::tagGroup07()
 {
@@ -1047,8 +1062,9 @@ void TalkParser::tagGroup08()
         &TalkParser::tagNop0801,
         &TalkParser::tagNop0802,
     };
+    if ((u32)tag.id >= 3) return;
     void (TalkParser::*f)() = tbl[tag.id];
-    (this->*f)();
+    if (f != 0) (this->*f)();
 }
 void TalkParser::tagGroup09()
 {
@@ -1064,16 +1080,18 @@ void TalkParser::tagGroup09()
         &TalkParser::tagSignal09_8,
         &TalkParser::tagSignal09_9,
     };
+    if ((u32)tag.id >= 10) return;
     void (TalkParser::*f)() = tbl[tag.id];
-    (this->*f)();
+    if (f != 0) (this->*f)();
 }
 void TalkParser::tagGroup0a()
 {
     static void (TalkParser::*const tbl[1])() = {
         &TalkParser::tagNop0a00,
     };
+    if ((u32)tag.id >= 1) return;
     void (TalkParser::*f)() = tbl[tag.id];
-    (this->*f)();
+    if (f != 0) (this->*f)();
 }
 
 // ======== unk_02069834.cpp ========
@@ -1100,13 +1118,15 @@ void TalkParser::tagGroup0b() {
         &TalkParser::tagNamedSlotForm1,
         &TalkParser::tagNamedSlotForm2,
         &TalkParser::tagNamedSlotForm3};
+    if ((u32)tag.id >= 20) return;
     Unk_02069fa4_Fn f = tbl[tag.id];
-    (this->*f)();
+    if (f != 0) (this->*f)();
 }
 void TalkParser::tagGroupFf() {
     static Unk_02069fa4_Fn tbl[3] = {&TalkParser::tagColor, 0, &TalkParser::tagAltText};
+    if ((u32)tag.id >= 3) return;
     Unk_02069fa4_Fn f = tbl[tag.id];
-    (this->*f)();
+    if (f != 0) (this->*f)();
 }
 void TalkParser::tagNop() {}
 void TalkParser::tagGlyph0() {
@@ -2024,6 +2044,25 @@ void TalkVoice::reset(s32 flag)
     if (flag != 0) carryCharKey = d;
     numCharKeys = 0;
 }
+#ifdef __vita__
+static s32 vita_map_umlaut_voice_key(u8 ch) {
+    if ((ch >= 71 && ch <= 77) || (ch >= 102 && ch <= 108)) return 0x0b; // a
+    if (ch == 65 || ch == 68 || (ch >= 89 && ch <= 94) || (ch >= 120 && ch <= 125)) return 0x19; // o
+    if ((ch >= 95 && ch <= 98) || (ch >= 126 && ch <= 129)) return 0x1f; // u
+    if (ch == 64 || ch == 67 || ch == 101) return 0x1d; // s
+    if ((ch >= 79 && ch <= 82) || (ch >= 110 && ch <= 113)) return 0x0f; // e
+    if ((ch >= 83 && ch <= 86) || (ch >= 114 && ch <= 117)) return 0x13; // i
+    if (ch == 78 || ch == 109) return 0x0d; // c
+    if (ch == 88 || ch == 119) return 0x18; // n
+    if (ch == 70 || ch == 99 || ch == 130 || ch == 132) return 0x23; // y
+    if (ch == 87 || ch == 118) return 0x0e; // d
+    if (ch == 66 || ch == 69) return 0x24; // z
+    if (ch == 100 || ch == 131) return 0x1e; // t
+    if (ch == 63) return 0x10; // f
+    return 0x25;
+}
+#endif
+
 void TalkVoice::pushChar(u32 c)
 {
     u32 cur = sCharSortKeyZero;
@@ -2037,6 +2076,9 @@ void TalkVoice::pushChar(u32 c)
         u8 buf;
         if (Text_AsciiToGameChar(&buf, c)) {
             s32 v = Text_GetCharSortKey(buf);
+#ifdef __vita__
+            if (v == 0x25) v = vita_map_umlaut_voice_key(buf);
+#endif
             if (v != cur) {
                 if (v == 0x26 && inWait != 0) v = 0x27;
                 nw = v;
@@ -2408,6 +2450,15 @@ BOOL TalkWindowState::checkDeviceSwitch() {
 BOOL TalkWindowState::isAdvanceTriggered() {
     BOOL r = FALSE;
     if (inputDisabled == 0) {
+#ifdef __vita__
+        if (Input_IsTouchTrigInRect(8, 0xf8, 0x70, 0xc0)) {
+            Input_SetTouchMode();
+            r = TRUE;
+        } else if (Input_IsATrig() || Input_IsBTrig()) {
+            Input_SetButtonMode();
+            r = TRUE;
+        }
+#else
         if (checkDeviceSwitch() == 0) {
             if (Input_IsTouchTrigInRect(8, 0xf8, 0x70, 0xc0)) {
                 r = TRUE;
@@ -2415,12 +2466,22 @@ BOOL TalkWindowState::isAdvanceTriggered() {
                 r = TRUE;
             }
         }
+#endif
     }
     return r;
 }
 BOOL TalkWindowState::isSkipHeld() {
     BOOL r = FALSE;
     if (inputDisabled == 0) {
+#ifdef __vita__
+        if (Input_IsTouchTrigInRect(8, 0xf8, 0x70, 0xc0)) {
+            Input_SetTouchMode();
+            r = TRUE;
+        } else if (Input_IsBHeld()) {
+            Input_SetButtonMode();
+            r = TRUE;
+        }
+#else
         if (checkDeviceSwitch() == 0) {
             if (Input_IsTouchTrigInRect(8, 0xf8, 0x70, 0xc0)) {
                 r = TRUE;
@@ -2428,6 +2489,7 @@ BOOL TalkWindowState::isSkipHeld() {
                 r = TRUE;
             }
         }
+#endif
     }
     return r;
 }
@@ -3137,7 +3199,7 @@ void TalkMsgRequest::attachWindow(TalkWindowState *w) { window = w; }
 void TalkMsgRequest::detachWindow() { window = 0; }
 #undef data_020ddd68
 
-#ifndef HOST64
+#if !defined(HOST64) && !defined(__vita__)
 // the DS layout (the 32-bit build keeps it)
 static_assert(sizeof(TalkFrame) == 0x80, "TalkFrame");
 static_assert(sizeof(TalkTextBox) == 0x490, "TalkTextBox");

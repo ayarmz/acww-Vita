@@ -129,6 +129,15 @@ inline SndSeEmitterKind1::~SndSeEmitterKind1() {}
 #include "npc/NpcEmotionFx.h"
 #include "player/FishBobber.h"
 #include "player/PlayerData.h"
+#ifdef __vita__
+#include "player/PlayerInventory.h"
+#include "../../modern/host/vita_port.h"
+extern "C" {
+s32 Item_IsHoldable(u16 *p);
+BOOL MenuCtrl_IsMenuOpen(void);
+BOOL TalkRequest_IsActive(void);
+}
+#endif
 #include "player/PlayerId.h"
 #include "snd/BgmManager.h"
 #include "sys/Heap.h"
@@ -5950,9 +5959,16 @@ s32 PlayerActor::netChangeHeldItem(u32 a) {
     return requestChangeHeldItem(v, 6, a);
 }
 
+#ifdef __vita__
+static u8 s_vita_quick_swap_return_wait = 0;
+#endif
+
 void PlayerActor::endChangeHeldItem() {
     using namespace nG;
     if (((CommManager *)(gCommManager))->isLocalSlot(((PlayerActor *)this)->sessionSlot)) {
+#ifdef __vita__
+        s_vita_quick_swap_return_wait = 0;
+#endif
         u16 *p = PlayerData_GetBySessionSlot(((PlayerActor *)this)->sessionSlot)->getHeldItem();
         if (p) (((PlayerActor *)this))->netSendClothesChange(3, *p);
     }
@@ -5971,6 +5987,12 @@ void PlayerActor::changeHeldItemUpdate() {
         }
         ((PlayerActor *)this)->actionPriority = ((Unk_02007694 *)(void *)(this))->getActionDonePriority(((PlayerActor *)this)->action);
         if (r6->b6) (((PlayerActor *)this))->requestAct10(3, 5, -1);
+#ifdef __vita__
+        else if (s_vita_quick_swap_return_wait) {
+            s_vita_quick_swap_return_wait = 0;
+            ((PlayerActor *)this)->requestWait(3, 5, -1);
+        }
+#endif
         else ((Unk_02007694 *)(void *)(((PlayerActor *)this)))->requestAct05(3, 5, -1);
     } else {
         (((PlayerActor *)this))->turnToCamera(0x400);
@@ -5988,6 +6010,12 @@ void PlayerActor::changeHeldItemUpdate() {
         if (((AnimFrameCtrl *)(&(AnimFrameCtrl &)((PlayerActor *)this)->bodyModel))->isFinished()) {
             ((PlayerActor *)this)->actionPriority = ((Unk_02007694 *)(void *)(this))->getActionDonePriority(((PlayerActor *)this)->action);
             if (r6->b6) (((PlayerActor *)this))->requestAct10(3, 5, -1);
+#ifdef __vita__
+            else if (s_vita_quick_swap_return_wait) {
+                s_vita_quick_swap_return_wait = 0;
+                ((PlayerActor *)this)->requestWait(3, 5, -1);
+            }
+#endif
             else ((Unk_02007694 *)(void *)(((PlayerActor *)this)))->requestAct05(3, 5, -1);
         }
     }
@@ -7103,6 +7131,71 @@ void PlayerActor::doExecute() {
         if (!((PlayerActor *)(this))->getInputMagnitude()) {
             ((PlayerActor *)this)->lastInputSide = 0;
         }
+#ifdef __vita__
+        {
+            const uint32_t vact = vita_port_take_player_actions();
+            if (vact &&
+                !s_vita_quick_swap_return_wait &&
+                (gFieldSceneKind == 0 || gFieldSceneKind == 1) &&
+                (((PlayerActor *)this)->action == 2 || ((PlayerActor *)this)->action == 3) &&
+                !((PlayerActor *)this)->testActionFlag(0xb) &&
+                !((PlayerActor *)this)->testActionFlag(0x1b) &&
+                !MenuCtrl_IsMenuOpen() &&
+                !TalkRequest_IsActive() &&
+                nN::gGfxMainOnTop == 0) {
+                PlayerData *pd = (PlayerData *)PlayerActor_GetPlayerData(this);
+                if (pd) {
+                    PlayerInventory *inv = (PlayerInventory *)pd->getInventory();
+                    static s32 s_last_tool_slot = -1;
+                    u16 held = *pd->getHeldItem();
+                    if (vact & VITA_ACT_TOOL_UNEQUIP) {
+                        if (held != 0xfff1) {
+                            if (held >= 0x13a0 && held <= 0x13a7) {
+                                if (((PlayerActor *)this)->requestChangeHeldItem(0xfff1, 6, -1) != 0) {
+                                    s_vita_quick_swap_return_wait = 1;
+                                }
+                            } else {
+                                s32 empty = inv->findEmptyPocket();
+                                if (empty >= 0) {
+                                    if (((PlayerActor *)this)->requestChangeHeldItem(0xfff1, 6, -1) != 0) {
+                                        inv->setPocket(&held, empty, 0);
+                                        s_last_tool_slot = empty;
+                                        s_vita_quick_swap_return_wait = 1;
+                                    }
+                                } else {
+                                    ((PlayerActor *)this)->playSe(0x2a);
+                                }
+                            }
+                        }
+                    } else if (vact & (VITA_ACT_TOOL_NEXT | VITA_ACT_TOOL_PREV)) {
+                        const s32 step = (vact & VITA_ACT_TOOL_NEXT) ? 1 : -1;
+                        s32 start = (s_last_tool_slot >= 0 && s_last_tool_slot < 15) ? s_last_tool_slot : (step > 0 ? -1 : 0);
+                        s32 found = -1;
+                        for (s32 k = 1; k <= 15; k++) {
+                            s32 idx = (start + step * k) % 15;
+                            if (idx < 0) idx += 15;
+                            u16 cand = *inv->getPocket(idx);
+                            if (cand != 0xfff1 && inv->getPocketFlags(idx) == 0 && Item_IsHoldable(&cand)) {
+                                found = idx;
+                                break;
+                            }
+                        }
+                        if (found >= 0) {
+                            u16 next_tool = *inv->getPocket(found);
+                            u16 put_back = (held >= 0x13a0 && held <= 0x13a7) ? 0xfff1 : held;
+                            if (((PlayerActor *)this)->requestChangeHeldItem(next_tool, 6, -1) != 0) {
+                                inv->setPocket(&put_back, found, 0);
+                                s_last_tool_slot = found;
+                                s_vita_quick_swap_return_wait = 1;
+                            }
+                        } else {
+                            ((PlayerActor *)this)->playSe(0x2a);
+                        }
+                    }
+                }
+            }
+        }
+#endif
     } else if (!this->testActionFlag(0x10)) {
         ((Unk_02005e7c *)(this))->followNetAction();
     }

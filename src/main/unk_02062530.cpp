@@ -157,6 +157,9 @@ static inline u8 *Unk_02062024_Lookup(u32 v) {
 }
 
 extern "C" s32 ItemInfo_GetNameForm(u16 *);
+#ifdef __vita__
+extern "C" s32 Port_FtrNameForm(s32 i);
+#endif
 
 extern "C" u16 *ItemInfo_GetName(u16 *p);
 
@@ -372,6 +375,9 @@ BOOL ItemName::setFromItem(u16 *p) {
         r->form = FtrInfo_GetNameForm();
         r->attrB = FtrInfo_GetNameAttrB(x);
         r->attrA = FtrInfo_GetNameAttrA(x);
+#ifdef __vita__
+        r->form = Port_FtrNameForm(x);
+#endif
         return TRUE;
     }
     return FALSE;
@@ -385,7 +391,15 @@ BOOL ItemName::setSeriesName(s32 idx) {
     return FALSE;
 }
 
-u8 ItemName::setString(u8 *str) { return set(str); }
+u8 ItemName::setString(u8 *str) {
+    if (!str) {
+        clear();
+        return FALSE;
+    }
+    u8 r = set(str);
+    text[0x10] = 0;
+    return r;
+}
 
 u32 ItemName::capacity() { return 0x11; }
 

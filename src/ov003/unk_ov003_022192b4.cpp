@@ -4081,11 +4081,18 @@ void FieldObj_DrawUnits(O *o, BlockMap *g) {
     } l;
     s32 idx, dist, i, j, cnt;
     u16 *cell;
+#ifdef __vita__
+    // PS Vita 16:9 wide view (GPU3D_WIDE_X = 42): draw trees, flowers, and rocks across the wider 16:9 margins
+    const s32 half = 9 * (128 + 42) / 128 + 2;
+    const s32 most = 0xfc * (2 * half + 1) / 19;
+#else
+    const s32 half = 9, most = 0xfc;
+#endif
     if (gCamera != 0) {
         l.A = gCameraLookAt;
         FieldPos_SnapToUnitCenter(&l.C, &l.A);
         FieldPos_ToUnit(&l.x, &l.z, &l.C);
-        l.B.x = l.C.x + 0x12000;
+        l.B.x = l.C.x + half * 0x2000;
         cnt = 0;
         l.B.y = 0;
         l.B.z = l.C.z + 0x8000;
@@ -4100,7 +4107,7 @@ void FieldObj_DrawUnits(O *o, BlockMap *g) {
         }
         l.m = data_021f47e0;
         dist = l.D.z - l.C.z;
-        i = 9;
+        i = half;
         goto itest;
     iloop:
         cell = BlockMap_GetItemPtrAtPos(g, &l.D, 0);
@@ -4192,13 +4199,13 @@ void FieldObj_DrawUnits(O *o, BlockMap *g) {
                 break;
             }
         }
-        if (cnt >= 0xfc) goto end;
+        if (cnt >= most) goto end;
     step:
         l.mw[9] -= 0x2000;
         l.D.x -= 0x2000;
         i--;
     itest:
-        if (i >= -9) goto iloop;
+        if (i >= -half) goto iloop;
         l.B.z -= 0x2000;
         j--;
     jtest:

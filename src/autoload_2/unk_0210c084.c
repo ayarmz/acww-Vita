@@ -11,6 +11,13 @@
 #include "proto/autoload_2/unk_0210da28.h"
 #include "proto/autoload_2/unk_02113088.h"
 #include "proto/autoload_2/unk_02114410.h"
+#ifdef __vita__
+#include <stdio.h>
+extern void host_boot_log(const char *msg);
+static int sVitaSndErrCount = 0;
+static int sVitaAllocErrCount = 0;
+static int sVitaBgmLogCount = 0;
+#endif
 
 // the sound archive's records (in its info block: unk_0210b448.c returns pointers to them)
 typedef struct Pair { u32 a; u32 b; } Pair;
@@ -461,6 +468,14 @@ u32 NNS_SndArcPlayerStartSeq(void *handle, u32 seqNo)
 {
     SeqRec *rec = NNS_SndArcGetSeqInfo(seqNo);
     if (rec == 0) {
+#ifdef __vita__
+        if (sVitaBgmLogCount < 16) {
+            sVitaBgmLogCount++;
+            char msg[96];
+            snprintf(msg, sizeof(msg), "[snd] StartSeq(%u) rec=NULL", (unsigned)seqNo);
+            host_boot_log(msg);
+        }
+#endif
         return 0;
     }
     return StartSeq(handle, rec->player, rec->bank, rec->prio, rec, seqNo);
@@ -481,6 +496,15 @@ u32 NNS_SndArcPlayerStartSeqArc(void *handle, u32 arcNo, u32 idx)
     }
     info = NNSi_SndSeqArcGetSeqInfo(data, idx);
     if (info == 0) {
+#ifdef __vita__
+        static int sVitaInfoNullCount = 0;
+        if (sVitaInfoNullCount < 6) {
+            sVitaInfoNullCount++;
+            char msg[96];
+            snprintf(msg, sizeof(msg), "[snd] StartSeqArc(%u,%u) info=NULL", (unsigned)arcNo, (unsigned)idx);
+            host_boot_log(msg);
+        }
+#endif
         return 0;
     }
     return StartSeqArc(handle, info->player, info->bank, info->prio, info, data, arcNo, idx);
@@ -501,6 +525,15 @@ u32 NNS_SndArcPlayerStartSeqArcEx(void *handle, s32 player, s32 bank, s32 prio, 
     }
     info = NNSi_SndSeqArcGetSeqInfo(data, idx);
     if (info == 0) {
+#ifdef __vita__
+        static int sVitaInfoNullCount = 0;
+        if (sVitaInfoNullCount < 6) {
+            sVitaInfoNullCount++;
+            char msg[96];
+            snprintf(msg, sizeof(msg), "[snd] StartSeqArc(%u,%u) info=NULL", (unsigned)arcNo, (unsigned)idx);
+            host_boot_log(msg);
+        }
+#endif
         return 0;
     }
     if (prio < 0) {
@@ -524,9 +557,52 @@ u32 StartSeq(void *handle, s32 player, s32 bank, s32 prio, SeqRec *rec, u32 seqN
     void *bankData;
     seq = NNSi_SndPlayerAllocSeqPlayer(handle, player, prio);
     if (seq == 0) {
+#ifdef __vita__
+        if (sVitaBgmLogCount < 16) {
+            sVitaBgmLogCount++;
+            char msg[128];
+            snprintf(msg, sizeof(msg), "[snd] StartSeq(%u) AllocSeqPlayer(p=%d) FAILED", (unsigned)seqNo, (int)player);
+            host_boot_log(msg);
+        }
+#endif
         return 0;
     }
     heap = NNSi_SndPlayerAllocHeap(player, seq);
+#ifdef __vita__
+    {
+        u32 r = NNSi_SndArcLoadBank(bank, 6, heap, 0, &bankData);
+        if (r != 0) {
+            if (sVitaBgmLogCount < 16) {
+                sVitaBgmLogCount++;
+                char msg[128];
+                snprintf(msg, sizeof(msg), "[snd] StartSeq(%u) LoadBank(p=%d b=%d heap=%p) err=%u",
+                         (unsigned)seqNo, (int)player, (int)bank, heap, (unsigned)r);
+                host_boot_log(msg);
+            }
+            NNSi_SndPlayerFreeSeqPlayer(seq);
+            return 0;
+        }
+        r = NNSi_SndArcLoadSeq(seqNo, 1, heap, 0, (void **)&seqData);
+        if (r != 0) {
+            if (sVitaBgmLogCount < 16) {
+                sVitaBgmLogCount++;
+                char msg[128];
+                snprintf(msg, sizeof(msg), "[snd] StartSeq(%u) LoadSeq(p=%d heap=%p) err=%u",
+                         (unsigned)seqNo, (int)player, heap, (unsigned)r);
+                host_boot_log(msg);
+            }
+            NNSi_SndPlayerFreeSeqPlayer(seq);
+            return 0;
+        }
+        if (sVitaBgmLogCount < 16) {
+            sVitaBgmLogCount++;
+            char msg[128];
+            snprintf(msg, sizeof(msg), "[snd] StartSeq(%u) OK p=%d b=%d heap=%p vol=%u",
+                     (unsigned)seqNo, (int)player, (int)bank, heap, (unsigned)rec->vol);
+            host_boot_log(msg);
+        }
+    }
+#else
     if (NNSi_SndArcLoadBank(bank, 6, heap, 0, &bankData) != 0) {
         NNSi_SndPlayerFreeSeqPlayer(seq);
         return 0;
@@ -535,6 +611,7 @@ u32 StartSeq(void *handle, s32 player, s32 bank, s32 prio, SeqRec *rec, u32 seqN
         NNSi_SndPlayerFreeSeqPlayer(seq);
         return 0;
     }
+#endif
     NNSi_SndPlayerStartSeq(seq, seqData + *(u32 *)(seqData + 0x18), 0, bankData);
     NNS_SndPlayerSetInitialVolume(handle, rec->vol);
     NNS_SndPlayerSetChannelPriority(handle, rec->chPrio);
@@ -550,13 +627,39 @@ u32 StartSeqArc(void *handle, s32 player, s32 bank, s32 prio, SeqRec *rec, u8 *d
     void *bankData;
     seq = NNSi_SndPlayerAllocSeqPlayer(handle, player, prio);
     if (seq == 0) {
+#ifdef __vita__
+        if (sVitaAllocErrCount < 3) {
+            sVitaAllocErrCount++;
+            char msg[128];
+            snprintf(msg, sizeof(msg), "[snd] StartSeqArc(%u,%u) AllocSeqPlayer(p=%d) FAILED",
+                     (unsigned)arcNo, (unsigned)idx, (int)player);
+            host_boot_log(msg);
+        }
+#endif
         return 0;
     }
     heap = NNSi_SndPlayerAllocHeap(player, seq);
+#ifdef __vita__
+    {
+        u32 r = NNSi_SndArcLoadBank(bank, 6, heap, 0, &bankData);
+        if (r != 0) {
+            if (sVitaSndErrCount < 12) {
+                sVitaSndErrCount++;
+                char msg[128];
+                snprintf(msg, sizeof(msg), "[snd] StartSeqArc(%u,%u) LoadBank(p=%d b=%d heap=%p) err=%u",
+                         (unsigned)arcNo, (unsigned)idx, (int)player, (int)bank, heap, (unsigned)r);
+                host_boot_log(msg);
+            }
+            NNSi_SndPlayerFreeSeqPlayer(seq);
+            return 0;
+        }
+    }
+#else
     if (NNSi_SndArcLoadBank(bank, 6, heap, 0, &bankData) != 0) {
         NNSi_SndPlayerFreeSeqPlayer(seq);
         return 0;
     }
+#endif
     NNSi_SndPlayerStartSeq(seq, data + *(u32 *)(data + 0x18), rec->fileId, bankData);
     NNS_SndPlayerSetInitialVolume(handle, rec->vol);
     NNS_SndPlayerSetChannelPriority(handle, rec->chPrio);
@@ -604,24 +707,60 @@ u32 NNSi_SndArcLoadGroup(u32 grp, void *heap)
         case 0:
             r = NNSi_SndArcLoadSeq(e->id, e->flags, heap, 1, 0);
             if (r != 0) {
+#ifdef __vita__
+                if (sVitaSndErrCount < 12) {
+                    sVitaSndErrCount++;
+                    char msg[128];
+                    snprintf(msg, sizeof(msg), "[snd] LoadGroup(%u) ent=%u type=0 id=%u err=%u",
+                             (unsigned)grp, (unsigned)i, (unsigned)e->id, (unsigned)r);
+                    host_boot_log(msg);
+                }
+#endif
                 return r;
             }
             break;
         case 3:
             r = NNSi_SndArcLoadSeqArc(e->id, e->flags, heap, 1, 0);
             if (r != 0) {
+#ifdef __vita__
+                if (sVitaSndErrCount < 12) {
+                    sVitaSndErrCount++;
+                    char msg[128];
+                    snprintf(msg, sizeof(msg), "[snd] LoadGroup(%u) ent=%u type=3 id=%u err=%u",
+                             (unsigned)grp, (unsigned)i, (unsigned)e->id, (unsigned)r);
+                    host_boot_log(msg);
+                }
+#endif
                 return r;
             }
             break;
         case 1:
             r = NNSi_SndArcLoadBank(e->id, e->flags, heap, 1, 0);
             if (r != 0) {
+#ifdef __vita__
+                if (sVitaSndErrCount < 12) {
+                    sVitaSndErrCount++;
+                    char msg[128];
+                    snprintf(msg, sizeof(msg), "[snd] LoadGroup(%u) ent=%u type=1 id=%u err=%u",
+                             (unsigned)grp, (unsigned)i, (unsigned)e->id, (unsigned)r);
+                    host_boot_log(msg);
+                }
+#endif
                 return r;
             }
             break;
         case 2:
             r = NNSi_SndArcLoadWaveArc(e->id, e->flags, heap, 1, 0);
             if (r != 0) {
+#ifdef __vita__
+                if (sVitaSndErrCount < 12) {
+                    sVitaSndErrCount++;
+                    char msg[128];
+                    snprintf(msg, sizeof(msg), "[snd] LoadGroup(%u) ent=%u type=2 id=%u err=%u",
+                             (unsigned)grp, (unsigned)i, (unsigned)e->id, (unsigned)r);
+                    host_boot_log(msg);
+                }
+#endif
                 return r;
             }
             break;

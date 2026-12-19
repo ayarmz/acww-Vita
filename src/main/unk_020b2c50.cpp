@@ -992,6 +992,10 @@ BOOL StringBank::load(StringMsgRequest *req) {
     return ok;
 }
 
+#ifdef __vita__
+extern "C" int printf(const char *fmt, ...);
+#endif
+
 BOOL StringBank::beginTabooCheck(MsgString *buf) {
     Empty e;
     StringMsgRequest req;
@@ -1010,6 +1014,11 @@ BOOL StringBank::beginTabooCheck(MsgString *buf) {
         charReader.curChar = 0;
         charReader.reset();
     }
+#ifdef __vita__
+    else {
+        printf("[taboo] st_taboo.bmg load failed (buf_cap=0x400)\n");
+    }
+#endif
     return r;
 }
 

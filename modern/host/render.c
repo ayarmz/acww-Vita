@@ -146,6 +146,8 @@ void render_init(void) {
     }
 }
 
+int render_2d_only(void) { return sGpu2d && !sMelon; }
+
 static int is_3d(u32 addr) {
     return addr == 0x04000060 || addr == 0x04000304 || (addr >= 0x04000240 && addr < 0x04000247) ||
            (addr >= 0x04000320 && addr < 0x040006a4);
@@ -515,10 +517,17 @@ int render_compare_3d(const char *kind, u64 label) {
     return a || b;
 }
 
+#ifdef ACWW_VITAGL_RENDER
+void gpu3d_vitagl_set_vram(const uint8_t *const *banks);
+#endif
+
 static void gpu3d_run_frame(void) {
-    const u8 *banks[9];
+    static const u8 *banks[9];
     for (int i = 0; i < 9; i++) banks[i] = host_vram_bank(i);
     gpu3d_frame(banks);
+#ifdef ACWW_VITAGL_RENDER
+    gpu3d_vitagl_set_vram(banks);
+#endif
 }
 
 // ACWW_GPU2D_CHECK: the GPU's 2D pictures against the CPU's, word for word
@@ -558,12 +567,48 @@ void render_frame(void) {
     // the 3D picture this frame shows (melonDS renders the next one in the frame)
     const u32 *lines3d = s3d;
     if (sGpu2d) {
+#ifdef ACWW_VITAGL_RENDER
+        static int sVitaMaskInit = 0;
+        if (!sVitaMaskInit) {
+            for (int i = 0; i < 256 * 192; i++) s3d[i] = 0x1F000000u;
+            sVitaMaskInit = 1;
+        }
+        lines3d = s3d;
+#else
         if (sGpuDisplay) lines3d = NULL;  // (the GPU's: gpu3d_wgpu_picture)
         else if (sOwn3d) lines3d = gpu3d_lines();
         else melon_3d_lines(s3d);
+#endif
     }
+#ifdef __vita__
+extern uint64_t host_plat_time_ns(void);
+extern uint64_t g_vita_perf_vram_ns;
+extern uint64_t g_vita_perf_gpu2d_ns;
+extern uint64_t g_vita_perf_wait2d_ns;
+extern uint64_t g_vita_perf_waitgl_ns;
+extern uint64_t g_vita_perf_geom3d_ns;
+extern uint64_t g_vita_perf_geom_frm_ns;
+#endif
     if (sMelon) melon_frame();
+#ifdef __vita__
+    if (sGpu2d || sGpu3d) {
+#ifdef ACWW_VITAGL_RENDER
+        extern void vita_render_wait(void);
+        uint64_t _tgl0 = host_plat_time_ns();
+        vita_render_wait();
+        g_vita_perf_waitgl_ns += (host_plat_time_ns() - _tgl0);
+#endif
+        extern void gpu2d_vita_wait(void);
+        uint64_t _tw0 = host_plat_time_ns();
+        gpu2d_vita_wait();
+        uint64_t _tv0 = host_plat_time_ns();
+        g_vita_perf_wait2d_ns += (_tv0 - _tw0);
+        host_vram_flush();
+        g_vita_perf_vram_ns += (host_plat_time_ns() - _tv0);
+    }
+#else
     if (sGpu2d || sGpu3d) host_vram_flush();
+#endif
     if (sGpu2d) {
         Gpu2dFrameInput in;
         for (int i = 0; i < 9; i++) in.bank[i] = host_vram_bank(i);
@@ -576,7 +621,13 @@ void render_frame(void) {
         in.hblankContext = 0;
         in.defer3d = sGpuDisplay;
         in.gpu = sGpu2dMode;
+#ifdef __vita__
+        uint64_t _t20 = host_plat_time_ns();
         gpu2d_render_frame(&in);
+        g_vita_perf_gpu2d_ns += (host_plat_time_ns() - _t20);
+#else
+        gpu2d_render_frame(&in);
+#endif
         if (sGpuDisplay) {
             const u32 *deferred[2] = {gpu2d_deferred(0), gpu2d_deferred(1)};
             const u32 *lines[2] = {gpu2d_deferred_lines(0), gpu2d_deferred_lines(1)};
@@ -585,7 +636,19 @@ void render_frame(void) {
             if (sGpu2dMode == 2 && !sSelftest) render_check_gpu2d();
         }
     }
+#ifdef __vita__
+    if (sGpu3d) {
+        uint64_t _t30 = host_plat_time_ns();
+        gpu3d_run_frame();
+        {
+            uint64_t _dt = host_plat_time_ns() - _t30;
+            g_vita_perf_geom3d_ns += _dt;
+            g_vita_perf_geom_frm_ns += _dt;
+        }
+    }
+#else
     if (sGpu3d) gpu3d_run_frame();
+#endif
     if (sCompare && !sSelftest) {
         render_compare("frame", host_frame());
         render_compare_3d("frame", host_frame());

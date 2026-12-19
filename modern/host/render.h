@@ -12,6 +12,7 @@ void render_init(void);
 void render_write8(u32 addr, u8 v);
 void render_write16(u32 addr, u16 v);
 void render_write32(u32 addr, u32 v);
+int render_2d_only(void);
 u32 render_read32(u32 addr);       // the 3D engine's status and results (0x04000320, 0x04000600-0x040006a3)
 void render_frame(void);           // at VBlank: the frame from the VRAM banks, palettes, OAM and registers
 const u32 *render_screen(int screen);  // 0 top, 1 bottom: 256x192 pixels, 0x00RRGGBB (the top byte is ignored)

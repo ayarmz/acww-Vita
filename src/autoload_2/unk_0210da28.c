@@ -56,7 +56,11 @@ extern NNSSndStrmThread *data_021fbdac;
 extern NNSFndList data_021fbdb4;
 extern OSMutex data_021fbdc0;
 extern NNSSndStrmLoadCommand data_021fbdd8[8];
+#ifdef __vita__
+extern u8 data_021fbf60[0x2000];
+#else
 extern u8 data_021fbf60[0x200];
+#endif
 extern NNSSndStrmThread data_021fc160;
 extern NNSSndStrmPlayer data_021fc650[4];
 extern s16 data_02139fb4[];
@@ -210,6 +214,14 @@ void NNS_SndArcStrmInit(u32 prio, void *heap)
 }
 
 // NNSi_SndArcStrmSetupBuffers-like (read channel tables, allocate stream buffers from heap)
+#ifdef __vita__
+// PS Vita runs the ARM7 sound driver on its own thread ahead of Core 0, whose alarm replies arrive at 60 Hz (16.7 ms);
+// with the DS's 2 KB/channel stream buffers (~5 ms blocks at 47605 Hz), blocks are dropped as silence.
+// Use 16x larger static buffers (~86 ms blocks), matching acww-3ds 0011-game-sdk-libraries.patch.
+static u8 sStrmBuf[4][6 << 15] __attribute__((aligned(32)));
+static void *sStrmHeapMem[4];
+#endif
+
 BOOL SetupStrmPlayers(void *heap)
 {
     s32 i;
@@ -231,6 +243,11 @@ BOOL SetupStrmPlayers(void *heap)
             mem = NNS_SndHeapAlloc(heap, size, StrmBufDisposeCallback, c, 0);
             if (mem == 0) return 0;
             ForceStopStrm__sndarc_stream(c);
+#ifdef __vita__
+            sStrmHeapMem[i] = mem;
+            mem = sStrmBuf[i];
+            size = c->numChannels << 15;
+#endif
             c->buffer = mem;
             c->bufSize = size;
         }
@@ -579,7 +596,11 @@ void FreeCommandBuffer(NNSSndStrmLoadCommand *job)
 void StrmBufDisposeCallback(void *mem, u32 size, void *arg, u32 unused)
 {
     NNSSndStrmPlayer *c = arg;
+#ifdef __vita__
+    if (mem != sStrmHeapMem[c - data_021fc650]) return;
+#else
     if (mem != c->buffer) return;
+#endif
     OS_LockMutex(&data_021fc160.mutex);
     if (data_021fbdac != 0) OS_LockMutex(&data_021fbdac->mutex);
     ForceStopStrm__sndarc_stream(c);
@@ -674,6 +695,10 @@ NNSSndStrmThread *data_021fbdac;
 NNSFndList data_021fbdb4;
 OSMutex data_021fbdc0; // the decode buffer's mutex
 NNSSndStrmLoadCommand data_021fbdd8[8];
+#ifdef __vita__
+u8 data_021fbf60[0x2000] __attribute__((aligned(32)));
+#else
 u8 data_021fbf60[0x200] __attribute__((aligned(32)));
+#endif
 NNSSndStrmThread data_021fc160;
 NNSSndStrmPlayer data_021fc650[4];

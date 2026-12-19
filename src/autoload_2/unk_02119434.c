@@ -211,6 +211,12 @@ s32 FSi_ReadFileCore(FSFile *file, void *dst, s32 len, BOOL async) {
 // FS_ConvertPathToFileID
 BOOL FS_ConvertPathToFileID(FSFileID *id, const char *path) {
     FSFile tmp;
+#ifdef __vita__
+    {
+        extern BOOL Port_LangFileID(FSFileID *id, const char *path);
+        if (Port_LangFileID(id, path)) return 1;
+    }
+#endif
     FS_InitFile(&tmp);
     return FSi_FindPath(&tmp, path, id, 0) ? 1 : 0;
 }

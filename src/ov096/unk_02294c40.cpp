@@ -558,10 +558,21 @@ void PocketMenu::loadObjGraphics() {
     InventoryBg_LoadObjGraphics();
 }
 
+#ifdef __vita__
+static u8 s_vita_mode_depth = 0;
+#endif
+
 void PocketMenu::mainAct00() {
     if (checkSwitchToButtons(1)) {
         cursorTarget = 0;
         PocketMenu_EnterButtonIdle(this);
+#ifdef __vita__
+        if (s_vita_mode_depth == 0) {
+            s_vita_mode_depth = 1;
+            mainAct0A();
+            s_vita_mode_depth = 0;
+        }
+#endif
     } else if (Unk_ov096_02299778_Both()) {
         u8 a = gTouchCurX;
         u8 b = gTouchCurY;
@@ -712,7 +723,11 @@ void PocketMenu::mainAct05() {
                     if (canDropHeldItem() == 0) {
                         PocketMenu_FlyHandTo(this, handSource, 4);
                     } else if (dropHeldItem()) {
+#ifdef __vita__
+                        requestTab(7);
+#else
                         PocketMenu_ReturnToIdle(this);
+#endif
                     }
                 } else if (t == 0x24) {
                     useOnPlayerKind = getUseOnPlayerKind();
@@ -740,7 +755,11 @@ void PocketMenu::mainAct05() {
             if (gTouchHeld == 0) {
                 if (isHoldingShirt()) {
                     wearHeldShirt();
+#ifdef __vita__
+                    requestTab(7);
+#else
                     PocketMenu_ReturnToIdle(this);
+#endif
                 } else {
                     PocketMenu_FlyHandTo(this, handSource, 4);
                 }
@@ -827,6 +846,13 @@ void PocketMenu::mainAct0A() {
     if (checkSwitchToTouch()) {
         PocketMenu_EnterTouchIdle(this);
         m_23c0.hide(1);
+#ifdef __vita__
+        if (s_vita_mode_depth == 0) {
+            s_vita_mode_depth = 1;
+            mainAct00();
+            s_vita_mode_depth = 0;
+        }
+#endif
     } else {
         s32 t = takeRepeatedKeys();
         if (moveCursorByPad(t, 0)) {
@@ -1312,7 +1338,11 @@ void PocketMenu::mainAct27()
     if (isUseOnPlayerBusy(useOnPlayerKind) == 0) {
         clearHand();
         InventoryBg_StopBlink(&m_de0);
+#ifdef __vita__
+        requestTab(7);
+#else
         PocketMenu_ReturnToIdle(this);
+#endif
     }
 }
 
@@ -1387,11 +1417,14 @@ void PocketMenu::mainAct28()
     case 1:
         if (testFlags(0x1000)) {
             Shared_InventoryItemGrid_ClearSlot(&m_358, PocketMenu_TargetToGridIndex(this, actionTarget));
-            PocketMenu_ReturnToIdle(this);
         } else {
             clearHand();
-            PocketMenu_ReturnToIdle(this);
         }
+#ifdef __vita__
+        requestTab(7);
+#else
+        PocketMenu_ReturnToIdle(this);
+#endif
         break;
     case 2:
         if (testFlags(0x1000) == 0) {
@@ -1414,11 +1447,14 @@ void PocketMenu::mainAct29()
     case 1:
         if (testFlags(0x1000)) {
             Shared_InventoryItemGrid_ClearSlot(&m_358, PocketMenu_TargetToGridIndex(this, actionTarget));
-            PocketMenu_ReturnToIdle(this);
         } else {
             clearHand();
-            PocketMenu_ReturnToIdle(this);
         }
+#ifdef __vita__
+        requestTab(7);
+#else
+        PocketMenu_ReturnToIdle(this);
+#endif
         break;
     case 2:
         if (testFlags(0x1000) == 0) {

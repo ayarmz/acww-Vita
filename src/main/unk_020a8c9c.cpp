@@ -1153,6 +1153,19 @@ void ChoiceListCursor::close() {
 void ChoiceListCursor::update() {
     if (list) {
         if (list->getResult() < 0) {
+#ifdef __vita__
+            BOOL r = FALSE;
+            if (updateTouch()) {
+                Input_SetTouchMode();
+                r = TRUE;
+            } else if (updateKeys()) {
+                Input_SetButtonMode();
+                r = TRUE;
+            }
+            if (r) {
+                list->pick(row);
+            }
+#else
             if (checkDeviceSwitch()) {
                 resetKeyRepeat();
             } else {
@@ -1170,6 +1183,7 @@ void ChoiceListCursor::update() {
                     list->pick(row);
                 }
             }
+#endif
         }
     }
 }
@@ -1772,7 +1786,11 @@ void ChoiceSliderCursor::focusOkButton() {
 void ChoiceSliderCursor::updateOkButton() {
     if (list) {
         if (list->getResult() < 0) {
+#ifdef __vita__
+            if (isOkButtonTapped() || isConfirmPressed()) {
+#else
             if ((Input_IsTouchMode() && isOkButtonTapped()) || (Input_IsButtonMode() && isConfirmPressed())) {
+#endif
                 list->pickBySliderPos(sliderPos);
             }
         }

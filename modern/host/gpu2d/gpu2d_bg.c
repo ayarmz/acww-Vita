@@ -178,14 +178,14 @@ static void extended_line(Engine *e, int n, int line, u16 *dst) {
 
 // BG n's pixels of line `line`
 void gpu2d_render_bg_line(Engine *e, int n, int line) {
-    u16 *dst = e->bg[n];
     u32 dispcnt = reg32(e, REG_DISPCNT);
-    int mode = dispcnt & 7;
-    u16 cnt = reg16(e, REG_BGCNT + 2 * n);
-    memset(dst, 0, sizeof e->bg[n]);
     if (!(dispcnt & 0x100u << n)) return;
-    if (e->num == 1 && mode > 5) return;      // (engine B has no mode 6)
     if (n == 0 && e->num == 0 && (dispcnt & 8)) return;  // the 3D layer
+    int mode = dispcnt & 7;
+    u16 *dst = e->bg[n];
+    memset(dst, 0, sizeof e->bg[n]);
+    if (e->num == 1 && mode > 5) return;      // (engine B has no mode 6)
+    u16 cnt = reg16(e, REG_BGCNT + 2 * n);
     // vertical mosaic: the line at the start of the mosaic block (BGxCNT bit 6; MOSAIC bits 4-7: height - 1)
     int mosaic = cnt & 0x40;
     u16 mos = reg16(e, REG_MOSAIC);

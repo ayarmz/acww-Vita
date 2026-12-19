@@ -13,6 +13,49 @@
 
 #include "snd7.h"
 
+#ifdef __vita__
+#ifndef VITA_SND7_THREAD
+#define VITA_SND7_THREAD 0  // 1 (-DVITA_SND7_THREAD=1): mix on its own thread instead of the game thread (~10% of core 0)
+#endif
+#include "../frontend.h"
+#include "../plat.h"
+
+uint64_t g_vita_snd7_mix_ns = 0;
+uint32_t g_vita_snd7_frames = 0;
+uint32_t g_vita_snd7_ticks = 0;
+uint32_t g_vita_snd7_alarms = 0;
+
+#if VITA_SND7_THREAD
+#include <psp2/kernel/threadmgr.h>
+
+extern AcwwShm *frontend_shm(void);
+extern int frontend_audio_pump(void);
+void host_boot_log(const char *msg);
+
+static int sLock;
+static void lock(void) {
+    for (int i = 0; __atomic_exchange_n(&sLock, 1, __ATOMIC_ACQUIRE); i++)
+        if (i >= 1000) sceKernelDelayThread(1000);
+}
+static void unlock(void) { __atomic_store_n(&sLock, 0, __ATOMIC_RELEASE); }
+
+static u32 sOutbox[64];
+static int sOutboxCount;
+static void send_to_arm9(u32 word) {
+    lock();
+    if (sOutboxCount < 64) sOutbox[sOutboxCount++] = word;
+    unlock();
+}
+
+static struct SNDCommand *sInbox[64];
+static int sInboxCount;
+static u64 sClock;
+static SceUID sSndThread = -1;
+static volatile int sSndRunning = 0;
+enum { SND7_CHUNK = 256, SND7_LEVEL = 4 * 1024 };
+#endif
+#endif
+
 #define OS_TICK_CYCLES 64u               // the ARM7's OS tick: the 33.5 MHz bus clock / 64
 #define SND_INTERVAL (2728u * OS_TICK_CYCLES)
 #define SND_START_DELAY (0x10000u * OS_TICK_CYCLES)
@@ -189,7 +232,11 @@ static void alarm_setup(int idx, u32 tick, u32 period, u32 id) {
 static void alarm_start(int idx) {
     struct SNDAlarm *a = &snd7_work.alarms[idx];
     // OS_SetAlarm(tick) fires after `tick`; OS_SetPeriodicAlarm(tick + now, period) first at tick + now
+#if defined(__vita__) && VITA_SND7_THREAD
+    sAlarmDue[idx] = sClock + (a->tick ? a->tick : 1) * OS_TICK_CYCLES;
+#else
     sAlarmDue[idx] = host_cycles() + (a->tick ? a->tick : 1) * OS_TICK_CYCLES;
+#endif
     a->enable = 1;
 }
 
@@ -205,7 +252,15 @@ static void alarms_run(u64 now) {
     for (int i = 0; i < SND_ALARM_COUNT; i++) {
         struct SNDAlarm *a = &snd7_work.alarms[i];
         while (a->enable && sAlarmDue[i] <= now) {
+#if defined(__vita__) && VITA_SND7_THREAD
+            send_to_arm9(7 | (u32)(i | a->id << 8) << 6);
+            __atomic_fetch_add(&g_vita_snd7_alarms, 1, __ATOMIC_RELAXED);
+#else
             pxi7_send(7 | (u32)(i | a->id << 8) << 6);
+#ifdef __vita__
+            __atomic_fetch_add(&g_vita_snd7_alarms, 1, __ATOMIC_RELAXED);
+#endif
+#endif
             if (a->period == 0) { sAlarmDue[i] = ~0ull; break; }
             sAlarmDue[i] += a->period * OS_TICK_CYCLES;
         }
@@ -371,7 +426,13 @@ static void command_proc(void) {
             }
             p = c.llNext;
         }
-        if (snd7_shared) snd7_shared->finishedCommandTag++;
+        if (snd7_shared) {
+#if defined(__vita__) && VITA_SND7_THREAD
+            __atomic_store_n(&snd7_shared->finishedCommandTag, (u32)(snd7_shared->finishedCommandTag + 1u), __ATOMIC_RELEASE);
+#else
+            snd7_shared->finishedCommandTag++;
+#endif
+        }
     }
     sMsgCount = 0;
 }
@@ -388,11 +449,19 @@ static void snd7_pass(BOOL update, u64 at) {
     snd7_calc_random();
 }
 
+#if defined(__vita__) && VITA_SND7_THREAD
+void snd7_skip_pause(void) { sTimerStopped = 1; }
+void snd7_skip_resume(void) {
+    sTimerStopped = 0;
+    sNextTick = sClock + SND_START_DELAY;
+}
+#else
 void snd7_skip_pause(void) { sTimerStopped = 1; }
 void snd7_skip_resume(void) {
     sTimerStopped = 0;
     sNextTick = host_cycles() + SND_START_DELAY;
 }
+#endif
 
 static int sInit;
 static void snd7_init(void) {
@@ -408,6 +477,112 @@ static void snd7_init(void) {
     spu_soundcnt = 0x8000 | 0x7f;  // SND_Enable, SND_SetOutputSelector(0, 0, 0, 0), SND_SetMasterVolume(0x7f)
 }
 
+#if defined(__vita__) && VITA_SND7_THREAD
+static int vita_snd7_thread(SceSize args, void *argp) {
+    (void)args;
+    (void)argp;
+
+    while (__atomic_load_n(&sSndRunning, __ATOMIC_ACQUIRE)) {
+        while (__atomic_load_n(&sSndRunning, __ATOMIC_ACQUIRE) && frontend_audio_pump() < SND7_LEVEL) {
+            lock();
+            int n = sInboxCount;
+            for (int i = 0; i < n && sMsgCount < 64; i++) sMsg[sMsgCount++] = sInbox[i];
+            sInboxCount = 0;
+            unlock();
+            uint64_t mixed_ns = 0;
+#define VITA_MIX_TO(at) do { uint64_t m_ = host_plat_time_ns(); spu_mix_until(at); mixed_ns += host_plat_time_ns() - m_; } while (0)
+            if (n) {
+                VITA_MIX_TO(sClock);
+                snd7_pass(FALSE, sClock);
+            }
+            static u64 sSampleCount = 0;
+            sSampleCount += SND7_CHUNK;
+            u64 end = (sSampleCount * 16756991ULL) / 24000ULL;
+            while (!sTimerStopped && sNextTick <= end) {
+                alarms_run(sNextTick);
+                sClock = sNextTick;
+                sNextTick += SND_INTERVAL;
+                VITA_MIX_TO(sClock);
+                snd7_pass(TRUE, sClock);
+                __atomic_fetch_add(&g_vita_snd7_ticks, 1, __ATOMIC_RELAXED);
+            }
+            alarms_run(end);
+            VITA_MIX_TO(end);
+#undef VITA_MIX_TO
+            sClock = end;
+            __atomic_fetch_add(&g_vita_snd7_mix_ns, mixed_ns, __ATOMIC_RELAXED);
+            __atomic_fetch_add(&g_vita_snd7_frames, SND7_CHUNK, __ATOMIC_RELAXED);
+        }
+        sceKernelDelayThread(2000);
+    }
+    return 0;
+}
+
+static void snd7_vita_start(void) {
+    static int sSndTried = 0;
+    if (sSndThread >= 0 || sSndTried) return;
+    sSndTried = 1;
+    static const int kMasks[3] = { 0x80000, SCE_KERNEL_CPU_MASK_USER_2, 0 };
+    int chosen_mask = 0;
+    SceUID err = -1;
+    for (int i = 0; i < 3; i++) {
+        err = sceKernelCreateThread("acww_snd7", vita_snd7_thread, 72, 0x10000, 0, kMasks[i], NULL);
+        if (err >= 0) {
+            sSndThread = err;
+            chosen_mask = kMasks[i];
+            break;
+        }
+    }
+    if (sSndThread >= 0) {
+        __atomic_store_n(&sSndRunning, 1, __ATOMIC_RELEASE);
+        SceUID st = sceKernelStartThread(sSndThread, 0, NULL);
+        if (st >= 0) {
+            char msg[96];
+            snprintf(msg, sizeof msg, "snd7_mt: worker thread started (mask=0x%x)", chosen_mask);
+            host_boot_log(msg);
+        } else {
+            char msg[96];
+            snprintf(msg, sizeof msg, "snd7_mt: start failed err=0x%08x", (unsigned)st);
+            host_boot_log(msg);
+            __atomic_store_n(&sSndRunning, 0, __ATOMIC_RELEASE);
+            sceKernelDeleteThread(sSndThread);
+            sSndThread = -1;
+        }
+    } else {
+        char msg[96];
+        snprintf(msg, sizeof msg, "snd7_mt: create failed err=0x%08x", (unsigned)err);
+        host_boot_log(msg);
+    }
+}
+
+void snd7_vita_shutdown(void) {
+    if (sSndThread >= 0) {
+        __atomic_store_n(&sSndRunning, 0, __ATOMIC_RELEASE);
+        sceKernelWaitThreadEnd(sSndThread, NULL, NULL);
+        sceKernelDeleteThread(sSndThread);
+        sSndThread = -1;
+    }
+}
+
+// PXI tag 7 from the ARM9: a command list, or NULL = process now
+void snd7_receive(struct SNDCommand *list) {
+    if (!sInit) snd7_init();
+    if (list) {
+        lock();
+        if (sInboxCount < 64) sInbox[sInboxCount++] = list;
+        else fprintf(stderr, "snd7: command queue full\n");
+        unlock();
+    }
+    if (!__atomic_load_n(&sSndRunning, __ATOMIC_ACQUIRE)) snd7_vita_start();
+}
+
+u64 snd7_next_due(void) {
+    return ~0ull;
+}
+#else
+#ifdef __vita__
+void snd7_vita_shutdown(void) {}
+#endif
 // PXI tag 7 from the ARM9: a command list, or NULL = process now
 void snd7_receive(struct SNDCommand *list) {
     if (!sInit) snd7_init();
@@ -425,6 +600,7 @@ u64 snd7_next_due(void) {
         if (snd7_work.alarms[i].enable && sAlarmDue[i] < d) d = sAlarmDue[i];
     return d;
 }
+#endif
 
 // ACWW_SNDSTATE: the driver's state once a second (players, their tracks, the channels)
 static void dump_state(void) {
@@ -458,14 +634,41 @@ static void dump_state(void) {
 // from the host's event loop: the periodic passes and alarms due by now, and the audio up to now
 void snd7_run(u64 now) {
     if (!sInit) snd7_init();
+#if defined(__vita__) && VITA_SND7_THREAD
+    (void)now;
+    u32 out[64];
+    int n;
+    lock();
+    n = sOutboxCount;
+    for (int i = 0; i < n; i++) out[i] = sOutbox[i];
+    sOutboxCount = 0;
+    unlock();
+    for (int i = 0; i < n; i++) pxi7_send(out[i]);
+    return;
+#else
+#ifdef __vita__
+    static u64 sPrevNow = 0;
+    uint64_t t0 = host_plat_time_ns();
+#endif
     while (!sTimerStopped && sNextTick <= now) {
         alarms_run(sNextTick);
         u64 t = sNextTick;
         sNextTick += SND_INTERVAL;
         snd7_pass(TRUE, t);
+#ifdef __vita__
+        __atomic_fetch_add(&g_vita_snd7_ticks, 1, __ATOMIC_RELAXED);
+#endif
     }
     alarms_run(now);
     spu_mix_until(now);
+#ifdef __vita__
+    __atomic_fetch_add(&g_vita_snd7_mix_ns, host_plat_time_ns() - t0, __ATOMIC_RELAXED);
+    if (now > sPrevNow) {
+        __atomic_fetch_add(&g_vita_snd7_frames, (u32)(((now - sPrevNow) * 24000ULL) / 16756991ULL), __ATOMIC_RELAXED);
+        sPrevNow = now;
+    }
+#endif
+#endif
     static int dump = -1;
     if (dump < 0) dump = getenv("ACWW_SNDSTATE") != NULL;
     if (dump) dump_state();

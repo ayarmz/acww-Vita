@@ -78,7 +78,7 @@ extern HostSysWork gHostSysWork;
 // more than 32 KB, so the blocks aligned more (DTCM, ITCM, the main RAM block; vram.c's banks and windows) are
 // allocated at start-up (HostMem_Init, from main.c's early_init) and their names stand for the allocations (sizeof
 // still gives the block's size)
-#if defined(_WIN32) || defined(__APPLE__)
+#if defined(_WIN32) || defined(__APPLE__) || defined(__vita__)
 #define HOST_MEM_RUNTIME_ALIGN 1
 #else
 #define HOST_MEM_RUNTIME_ALIGN 0
@@ -102,6 +102,7 @@ extern unsigned char gHostOam[0x800];
 #define HW_OAM (gHostOam)    // 0x07000000: OAM A, +0x400 OAM B
 
 void *HostVram_CpuPtr(unsigned int dsaddr);
+void *host_vram_lcdc_direct(unsigned int addr, unsigned int len);
 
 #define HOST_MAIN_RAM_LO 0x02200000u
 #define HOST_MAIN_RAM_HI 0x02400000u

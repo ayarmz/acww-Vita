@@ -251,7 +251,11 @@ void Snd_MelodyBeatUpdate(MelodyBeat *a, VecFx32 *v);
 extern SndSceneBase *gSndScene;
 #endif
 #ifndef PROTO_LOCAL_gSndHeapBuffer
+#ifdef __vita__
+extern u8 gSndHeapBuffer[0x200000];
+#else
 extern u8 gSndHeapBuffer[0x80000];
+#endif
 #endif
 #endif
 

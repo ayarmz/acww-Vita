@@ -32,6 +32,11 @@
 #include "proto/autoload_2/unk_020f4a5c.h"
 #include "proto/autoload_2/unk_0210c084.h"
 
+#ifdef __vita__
+#include <stdio.h>
+extern "C" void host_boot_log(const char *msg);
+#endif
+
 extern "C" {
 // the sound library (src/autoload_2/unk_0210b448.c, unk_02109830.c: file-local types there)
 s32 NNS_SndHeapSaveState(void *heap);
@@ -40,6 +45,11 @@ s32 NNS_SndHeapGetCurrentLevel(void *heap);
 BOOL NNS_SndPlayerCreateHeap(s32 playerNo, void *heap, u32 size);
 void NNS_SndPlayerSetPlayerVolume(s32 playerNo, s32 vol);
 void NNS_SndPlayerStopSeqByPlayerNo(s32 playerNo, s32 frames);
+#ifdef __vita__
+extern u8 gVitaVoiceReady;
+extern u16 gVitaVoiceBank[3];
+extern u16 gVitaHouseWaveArc;
+#endif
 void Snd_SetUnusedFlag(s32 v);
 }
 
@@ -113,6 +123,29 @@ void SndSceneBase::unload() {
 }
 
 void SndSceneBase::beginTalk(s32 a) {
+#ifdef __vita__
+    s32 r = 133;
+    s32 slot = 0;
+    switch (a) {
+    case 0:
+    case 4:
+        slot = 0;
+        r = 133;
+        break;
+    case 1:
+    case 3:
+        slot = 1;
+        r = 134;
+        break;
+    case 2:
+        slot = 2;
+        r = 135;
+        break;
+    }
+    if (gVitaVoiceReady) {
+        r = (s32)gVitaVoiceBank[slot];
+    }
+#else
     s32 r;
     switch (a) {
     case 0:
@@ -127,6 +160,7 @@ void SndSceneBase::beginTalk(s32 a) {
         r = 135;
         break;
     }
+#endif
     SndMgr_SetVoiceType(&gSndMgr, a);
     SndMgr_LoadBank(&gSndMgr, r);
     f6 = 1;
@@ -144,7 +178,16 @@ void SndSceneBase::setupHeaps(u32 a, s32 b) {
     void *t = Snd_GetHeap();
     if (gSndMgr.keepHeap == 0) {
         gSndMgr.startOutputEffect();
+#ifdef __vita__
+        u32 p0 = a < 0x60000u ? 0x60000u : a;
+        if (!NNS_SndPlayerCreateHeap(0, t, p0)) {
+            char msg[96];
+            snprintf(msg, sizeof(msg), "[snd] CreateHeap(0, 0x%x) FAILED", (unsigned)p0);
+            host_boot_log(msg);
+        }
+#else
         NNS_SndPlayerCreateHeap(0, t, a);
+#endif
         NNS_SndHeapSaveState(t);
     }
     Bytes4 q = data_0213b2c4;
@@ -293,7 +336,11 @@ void SndScene10::load() {
     createPlayer17Heaps();
     createPlayer18And19Heaps();
     void *t = Snd_GetHeap();
+#ifdef __vita__
+    NNS_SndArcLoadWaveArc(gVitaHouseWaveArc, t);
+#else
     NNS_SndArcLoadWaveArc(9, t);
+#endif
     NNS_SndHeapSaveState(t);
     f1d = (u8)NNS_SndHeapGetCurrentLevel(t);
     SndMgr_LoadBank(&gSndMgr, 144);

@@ -88,6 +88,11 @@ static u64 tm_next_overflow(Timer *t) {
 static int sFast = -1;
 static u64 sNextFrame;  // host_plat_time_ns
 static void host_pace_frame(void) {
+#ifdef __vita__
+    // PS Vita paces to hardware VSync via vglSwapBuffers() in vita_render_thread;
+    // a second 59.83 Hz software sleep beats against hardware VSync and causes 35-49ms stutters.
+    return;
+#endif
     // ACWW_FAST=1: never paced; ACWW_FAST=<frame> (> 1): not paced until that frame (a test gets somewhere quickly,
     // then runs in real time - the wireless tests: two copies keep each other's pace)
     if (sFast < 0) sFast = getenv("ACWW_FAST") ? (atoi(getenv("ACWW_FAST")) > 1 ? atoi(getenv("ACWW_FAST")) : 1) : 0;
@@ -96,6 +101,10 @@ static void host_pace_frame(void) {
     if (sNextFrame == 0) sNextFrame = now;
     sNextFrame += 16715000;                                  // 59.83 Hz
     if (now > sNextFrame + 1000000000u) sNextFrame = now;  // far behind: don't try to catch up
+#ifdef __vita__
+    // Cap catch-up to at most 2 frames (0016-frame-pacing-catch-up): prevents fast-forward UI/textbox bursts after ROM reads
+    if (now > sNextFrame + 2u * 16715000u) sNextFrame = now - 2u * 16715000u;
+#endif
     host_plat_sleep_until_ns(sNextFrame);
 }
 
@@ -167,7 +176,7 @@ static void ram_image_put(u8 *img, u32 *at, const char *lo, const char *end, u32
     size_t n = (size_t)(end - lo);
     static int warned;
     if (*at + n > limit) {
-        if (!warned++) fprintf(stderr, "host: RAM image: the game's data and bss don't fit, %zu bytes cut\n", *at + n - limit);
+        if (!warned++) fprintf(stderr, "host: RAM image: the game's data and bss don't fit, %lu bytes cut\n", (unsigned long)(*at + n - limit));
         n = *at < limit ? limit - *at : 0;
     }
     memcpy(img + *at, lo, n);
@@ -223,8 +232,20 @@ static void run_events(void) {
     sInEvents = 0;
 }
 void snd7_run(u64 now);
+#ifdef __vita__
+extern uint64_t g_vita_perf_snd7_ns;
+extern uint64_t g_vita_perf_geom3d_ns;
+extern uint64_t g_vita_perf_geom_blk_ns;
+extern uint64_t g_vita_perf_geom_reg_ns;
+#endif
 static void run_events_body(void) {
+#if defined(__vita__) && defined(ACWW_VITA_FINE_PROF)
+    uint64_t _ts0 = host_plat_time_ns();
     snd7_run(sCycles);
+    g_vita_perf_snd7_ns += (host_plat_time_ns() - _ts0);
+#else
+    snd7_run(sCycles);
+#endif
     pxi7_run_due();
     extern void wm7_run(u64 now);
     wm7_run(sCycles);
@@ -405,6 +426,14 @@ static void square_root(void) {
     while (bit) { if (v >= r + bit) { v -= r + bit; r = (r >> 1) + bit; } else r >>= 1; bit >>= 2; }
     R32(0x040002b4) = (u32)r;
 }
+// The results are made when something reads or writes them (or DIVCNT, for its division-by-zero bit), not at each
+// write of an input: FX_Div writes DIVCNT, the numerator and the denominator (two words each when 64-bit) and each
+// write made the division again, a 64-bit division in software on ARM.
+static u8 sDivOwed, sSqrtOwed;
+static void math_settle(u32 w) {
+    if (sDivOwed && (w == 0x04000280 || (w >= 0x040002a0 && w < 0x040002b0))) sDivOwed = 0, divide();
+    if (sSqrtOwed && w == 0x040002b4) sSqrtOwed = 0, square_root();
+}
 
 static void io_write(u32 a, u32 old);
 
@@ -431,13 +460,40 @@ static void dma_run(int ch) {
         R32(base + 8) = cnt & ~0x80000000u;
         return;
     }
+#ifdef __vita__
+    if (w == 4 && dst == 0x04000400u && dc == 2 && sc == 0 && !dma_is_io(src)) {
+        extern void gpu3d_write32_block(const uint32_t *v, uint32_t n);
+#ifdef ACWW_VITA_FINE_PROF
+        uint64_t _tg0 = host_plat_time_ns();
+#endif
+        gpu3d_write32_block((const u32 *)src, n);
+#ifdef ACWW_VITA_FINE_PROF
+        {
+            uint64_t _dt = host_plat_time_ns() - _tg0;
+            g_vita_perf_geom3d_ns += _dt;
+            g_vita_perf_geom_blk_ns += _dt;
+        }
+#endif
+        src += (uintptr_t)n * 4u;
+    } else if (!dma_is_io(src) && !dma_is_io(dst) && sc == 0 && (dc == 0 || dc == 3)) {
+        size_t bytes = (size_t)n * (size_t)w;
+        memcpy((void *)dst, (const void *)src, bytes);
+        src += bytes;
+        dst += bytes;
+    } else if (!dma_is_io(src) && !dma_is_io(dst) && sc == 2 && (dc == 0 || dc == 3)) {  // fill (MI_DmaFill)
+        if (w == 4) { const u32 f = *(const u32 *)src; u32 *d = (u32 *)dst; for (u32 i = 0; i < n; i++) d[i] = f; }
+        else { const u16 f = *(const u16 *)src; u16 *d = (u16 *)dst; for (u32 i = 0; i < n; i++) d[i] = f; }
+        dst += (uintptr_t)n * w;
+    } else
+#endif
     for (u32 i = 0; i < n; i++) {
         u32 v;
         if (src == IO1 + 0x10) v = card_read_data();
-        else if (dma_is_io(src)) v = w == 4 ? R32((u32)src) : R16((u32)src);
+        else if (dma_is_io(src)) math_settle((u32)src & ~3u), v = w == 4 ? R32((u32)src) : R16((u32)src);
         else v = w == 4 ? *(volatile u32 *)src : *(volatile u16 *)src;
         if (dma_is_io(dst)) {
             // as a CPU write would be (the display registers go to the renderer)
+            math_settle((u32)dst & ~3u);
             u32 old = R32((u32)dst & ~3u);
             if (w == 4) R32((u32)dst) = v; else R16((u32)dst) = (u16)v;
             io_write((u32)dst, old);
@@ -514,6 +570,9 @@ void host_spend_cycles(u64 n) {
 // code's in which the frame happens to be drawn.
 static int sHBlankLine = -1;
 static u32 sPollAddr, sPollRepeat;  // (defined below, io_read_cost)
+int host_hblank_active(void) {
+    return (R16(0x04000004) & 0x10) && (R32(0x04000208) & 1) && (R32(0x04000210) & 2);
+}
 void host_hblank(int line) {
     if (!(R16(0x04000004) & 0x10) || !(R32(0x04000208) & 1) || !(R32(0x04000210) & 2)) return;
     u16 st = R16(0x04000004), vcount = R16(0x04000006);
@@ -526,6 +585,7 @@ void host_hblank(int line) {
     R16(0x04000006) = vcount;
 }
 static void io_read(u32 a) {
+    math_settle(a & ~3u);
     if (sHBlankLine >= 0 && (a & ~3u) == 0x04000004) {
         R16(0x04000004) = (u16)((R16(0x04000004) & ~7u) | 2);
         R16(0x04000006) = (u16)sHBlankLine;
@@ -586,15 +646,15 @@ static void io_spin_check(void) {
     host_advance_to_next_event();
 }
 
+static long sIoLog = -2;
 static void io_write(u32 a, u32 old) {
     u32 w = a & ~3u;
     if (!sTimingLegacy) {
         sPollAddr = ~0u;  // (a write ends a polling loop)
         io_spin_check();
     }
-    static long logw = -2;
-    if (logw == -2) logw = getenv("ACWW_IOLOG") ? strtol(getenv("ACWW_IOLOG"), 0, 16) : -1;
-    if ((long)w == logw) fprintf(stderr, "io: frame %llu [%08x] %08x -> %08x\n", (unsigned long long)host_frame(), w, old, R32(w));
+    if (sIoLog == -2) sIoLog = getenv("ACWW_IOLOG") ? strtol(getenv("ACWW_IOLOG"), 0, 16) : -1;
+    if ((long)w == sIoLog) fprintf(stderr, "io: frame %llu [%08x] %08x -> %08x\n", (unsigned long long)host_frame(), w, old, R32(w));
     if (is_display(w)) { forward_display(w, old); return; }
     switch (w) {
     case 0x04000214: { u32 v = R32(w); sIF &= ~v; R32(w) = sIF; break; }
@@ -617,8 +677,8 @@ static void io_write(u32 a, u32 old) {
     case 0x04000184: break;  // FIFO control: pxi7.c reads it
     case 0x04000188: pxi7_receive(R32(w)); break;
     case 0x040001a4: card_control_written(R32(w)); break;
-    case 0x04000280: case 0x04000290: case 0x04000294: case 0x04000298: case 0x0400029c: divide(); break;
-    case 0x040002b0: case 0x040002b8: case 0x040002bc: square_root(); break;
+    case 0x04000280: case 0x04000290: case 0x04000294: case 0x04000298: case 0x0400029c: sDivOwed = 1; break;
+    case 0x040002b0: case 0x040002b8: case 0x040002bc: sSqrtOwed = 1; break;
     default: break;
     }
 }
@@ -702,6 +762,7 @@ static u32 io_load(u32 a, u32 size) {
     return size == 1 ? *host_io(a) : size == 2 ? *(u16 *)host_io(a) : *(u32 *)host_io(a);
 }
 static void io_store(u32 a, u32 size, u32 v) {
+    math_settle(a & ~3u);  // (a write to a result: over the result made before it, as it was)
     u32 old = R32(a & ~3u);
     if (size == 1) *host_io(a) = (u8)v;
     else if (size == 2) *(u16 *)host_io(a) = (u16)v;
@@ -770,11 +831,37 @@ static void io_note(uintptr_t a, int write, void *caller) {
     if (sIoHist < 0) sIoHist = getenv("ACWW_IOHIST") != NULL;
     if (sIoHist) io_hist((u32)a, (uintptr_t)caller, write);
 }
+void gpu2d_write16(uint32_t addr, uint16_t value);
+static int hblank_write_2d(u32 a, u32 size, u32 v) {
+    u32 w = a & ~3u;
+    if (sIoLog == -2) sIoLog = getenv("ACWW_IOLOG") ? strtol(getenv("ACWW_IOLOG"), 0, 16) : -1;
+    if (!((w >= IO0 && w < IO0 + 0x70 && w != IO0 + 4 && w != IO0 + 0x60) || (w >= IOB && w < IOB + 0x70)) ||
+        (a & (size - 1)) || sTimingLegacy || sIoLog != -1 || !render_2d_only())
+        return 0;
+    u32 old = R32(w);
+    u8 *p = host_io(a);
+    if (size == 1) *p = (u8)v;
+    else if (size == 2) *(u16 *)p = (u16)v;
+    else *(u32 *)p = v;
+    sPollAddr = ~0u;
+    io_spin_check();
+    u32 now = R32(w);
+    int reload = (w & ~0x1014u) == 0x04000028;  // (BGxX / BGxY)
+    for (int h = 0; h < 2; h++) {
+        u16 n = (u16)(now >> (16 * h)), o = (u16)(old >> (16 * h));
+        if (n != o || reload) gpu2d_write16(w + 2 * h, n);
+    }
+    return 1;
+}
 unsigned long long HostIo_Read(uintptr_t addr, unsigned int size) {
     u32 a = (u32)addr;
     if (sHBlankLine >= 0)  // (the H-blank handler's accesses: not the game code's traffic, host_hblank)
         return size == 8 ? io_load(a, 4) | (unsigned long long)io_load(a + 4, 4) << 32 : io_load(a, size);
+#ifdef __vita__
+    if (sIoTrace > 0 || sIoHist != 0) io_note(addr, 0, __builtin_return_address(0));
+#else
     io_note(addr, 0, __builtin_return_address(0));
+#endif
     unsigned long long v = size == 8 ? io_load(a, 4) | (unsigned long long)io_load(a + 4, 4) << 32 : io_load(a, size);
     if (sIoTrace > 0) io_trace_value(a, 0, v);
     io_access_done();
@@ -782,8 +869,30 @@ unsigned long long HostIo_Read(uintptr_t addr, unsigned int size) {
 }
 unsigned long long HostIo_Write(uintptr_t addr, unsigned int size, unsigned long long v) {
     u32 a = (u32)addr;
+#ifdef __vita__
+    if (__builtin_expect(size == 4 && a >= 0x04000400u && a < 0x04000600u && sHBlankLine < 0, 1)) {
+        extern void gpu3d_write32(uint32_t addr, uint32_t v);
+#ifdef ACWW_VITA_FINE_PROF
+        uint64_t _tg0 = host_plat_time_ns();
+#endif
+        gpu3d_write32(a, (u32)v);
+#ifdef ACWW_VITA_FINE_PROF
+        {
+            uint64_t _dt = host_plat_time_ns() - _tg0;
+            g_vita_perf_geom3d_ns += _dt;
+            g_vita_perf_geom_reg_ns += _dt;
+        }
+#endif
+        return v;
+    }
+#endif
+    if (sHBlankLine >= 0 && size <= 4 && hblank_write_2d(a, size, (u32)v)) return v;
     int traced = sHBlankLine < 0;  // (as for reads)
+#ifdef __vita__
+    if (traced && (sIoTrace > 0 || sIoHist != 0)) io_note(addr, 1, __builtin_return_address(0));
+#else
     if (traced) io_note(addr, 1, __builtin_return_address(0));
+#endif
     if (traced && sIoTrace > 0) io_trace_value(a, 1, v);
     if (size == 8) {
         io_store(a, 4, (u32)v);

@@ -88,7 +88,11 @@ void OSi_ExceptionHandler(void) { host_fatal("OSi_ExceptionHandler"); }
 // ---- thread contexts: a host stack per OSContext (coro.h), in a side table. The game's thread stacks (in DS
 // memory) aren't used for the host code; each thread runs on its own host stack.
 #define MAX_CTX 64
+#ifdef __vita__
+#define HOST_STACK (128 * 1024)
+#else
 #define HOST_STACK (512 * 1024)
+#endif
 // sp: the suspended stack (host_coro_switch); irq: the thread's CPSR I bit while it isn't running (each thread
 // has its own, as on the DS)
 typedef struct { void *key; void *sp; u8 *stack; uptr pc; int fresh; u32 irq; } HostCtx;
@@ -126,6 +130,12 @@ void OS_InitContext(OSContext *c, uptr pc, uptr sp) {
     c->r[13] = sp;
     h->pc = pc;
     h->fresh = 1;
+#ifdef __vita__
+    if (!h->stack) {
+        h->stack = host_stack_alloc(HOST_STACK);
+        if (!h->stack) host_fatal("no memory for a thread stack");
+    }
+#endif
     (void)sp;
 }
 
@@ -139,6 +149,8 @@ void OS_LoadContext(void *t) {
         if (!next->stack) next->stack = host_stack_alloc(HOST_STACK);
         if (!next->stack) host_fatal("no memory for a thread stack");
         next->sp = host_coro_prepare(next->stack, HOST_STACK, trampoline, t);
+    } else if (!next->sp) {
+        host_fatal("OS_LoadContext: uninitialized context");
     }
     if (sSaving) {
         HostCtx *cur = ctx_of(sSaving);

@@ -31,7 +31,11 @@ extern u8 gFieldSceneKind;
 
 
 SndSceneBase *gSndScene;
+#ifdef __vita__
+u8 gSndHeapBuffer[0x200000];
+#else
 u8 gSndHeapBuffer[0x80000];
+#endif
 
 
 
@@ -178,7 +182,7 @@ extern s32 gCameraDistance;
 
 extern "C" void Snd_Init() {
     gSndScene = 0;
-    gSndMgr.init(gSndHeapBuffer, 0x80000, "/sound_dataENG.sdat");
+    gSndMgr.init(gSndHeapBuffer, sizeof(gSndHeapBuffer), "/sound_dataENG.sdat");
     Melody_Init();
 }
 

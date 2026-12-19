@@ -114,8 +114,16 @@ InfoTableSet gFtrInfo;
 
 extern "C" {
 
+#ifdef __vita__
+int Port_LangEur(void);
+#endif
+
 void FtrInfoTables_Open(void *p)
 {
+#ifdef __vita__
+    ((InfoTableSet *)p)->open((void *)"/ftr_info/always.bin", 8, (void *)"/ftr_info/indoor.bin", 4, (void *)"/ftr_info/dma.bin", Port_LangEur() ? 0x20 : 0x1c, 0x800);
+    return;
+#endif
     ((InfoTableSet *)p)->open((void *)"/ftr_info/always.bin", 8, (void *)"/ftr_info/indoor.bin", 4, (void *)"/ftr_info/dma.bin", 0x1c, 0x800);
 }
 
@@ -495,9 +503,20 @@ s32 FtrInfo_GetIndoorFlagPair(s32 i) {
 u8 *FtrInfo_GetName(s32 i) {
     if (i >= 0x6e9) i = 0x6e8;
     FtrInfoRecord *r = (FtrInfoRecord *)gFtrInfo.getDma()->getRecord(i);
+#ifdef __vita__
+    if (r && Port_LangEur()) return &r->ftrName + 1;
+#endif
     if (r) return &r->ftrName;
     return 0;
 }
+
+#ifdef __vita__
+s32 Port_FtrNameForm(s32 i) {
+    if (i >= 0x6e9) i = 0x6e8;
+    FtrInfoRecord *r = Port_LangEur() ? (FtrInfoRecord *)gFtrInfo.getDma()->getRecord(i) : 0;
+    return r ? (s8)(&r->ftrName)[0] : -1;
+}
+#endif
 
 BOOL FtrInfo_TestIndoorFlag6(s32 i) {
     if (i >= 0x6e9) i = 0x6e8;

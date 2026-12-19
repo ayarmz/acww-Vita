@@ -784,6 +784,8 @@ s32 Keyboard_GetKeyCodePage0B(Keyboard *s, s32 a)
     return Keyboard_GetKeyCodePage0Special(s, a);
 }
 
+extern "C" int host_lang_get_mode(void);
+
 s32 Keyboard_GetKeyCodePage1Lower(Keyboard *s, s32 a)
 {
     if (a >= 0x3b && a <= 0x6f) {
@@ -811,6 +813,10 @@ s32 Keyboard_GetKeyCodePage1Alt(Keyboard *s, s32 a)
 s32 Keyboard_GetKeyCodePage2(Keyboard *s, s32 a)
 {
     if (a >= 0x70 && a <= 0x91) {
+        // PAL ROM (ov095 dump): sKeyCodesPage2[6] is 147 instead of the US 201; all other tables are identical.
+        if (a == 0x76 && host_lang_get_mode() != 0) {
+            return 147;
+        }
         return sKeyCodesPage2[a - 0x70];
     }
     return 0;
@@ -1205,8 +1211,15 @@ BOOL Keyboard_InsertCharMultiline(Keyboard *s, void *p1, s32 p2, u8 *p3, s32 a4,
 {
     u8 loc;
     s32 o24;
+#ifdef HOST
+    // Text_SplitLines writes a6 + 1 line starts (up to 7: the bulletin board's 6 lines). On the DS they ran on into
+    // pad; a host compiler leaves the unused pad out, and they overwrote the saved registers, so the caller went on
+    // with a line start as its this (a data abort after typing in a letter).
+    s32 o28[7];
+#else
     s32 o28;
     struct Pad { s32 v[6]; Pad() {} ~Pad() {} } pad;
+#endif
     u8 saved = s->typedRunLength;
     Heap *heap = gCurrentHeap;
     void *buf = Heap_AllocTail(heap, 0xc0);
@@ -1219,7 +1232,11 @@ BOOL Keyboard_InsertCharMultiline(Keyboard *s, void *p1, s32 p2, u8 *p3, s32 a4,
         Heap_Free(heap, buf);
         return FALSE;
     }
+#ifdef HOST
+    if (Text_SplitLines((u8 *)buf, o28, &o24, a4, a5, a7, a6) == 0) {
+#else
     if (Text_SplitLines((u8 *)buf, &o28, &o24, a4, a5, a7, a6) == 0) {
+#endif
         if (s->typedRunLength != saved) {
             s->typedRunLength = saved;
         }

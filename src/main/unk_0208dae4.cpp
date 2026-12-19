@@ -6,6 +6,9 @@
 #include "proto/main/unk_02087e70.h"
 #include "proto/main/unk_0208dae4.h"
 #include "proto/main/unk_02094810.h"
+#ifdef __vita__
+#include "../../modern/host/vita_config.h"
+#endif
 
 extern "C" {
 s32 TalkRequest_IsActive();
@@ -51,6 +54,9 @@ void HudUnkIcon::updateHiding() {
 }
 
 extern "C" BOOL HudUnkIcon_CanShow() {
+#ifdef __vita__
+    if (vita_config_is_single_screen()) return FALSE;
+#endif
     BOOL a, b, c;
     long d, e;
     s32 v;

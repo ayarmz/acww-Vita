@@ -20,7 +20,22 @@ extern "C" {
 // (the address pointer-sized: the host checks all of it)
 unsigned long long HostIo_Read(__UINTPTR_TYPE__ addr, unsigned int size);
 unsigned long long HostIo_Write(__UINTPTR_TYPE__ addr, unsigned int size, unsigned long long value);  // returns value
+#ifdef __vita__
+void gpu3d_write32(unsigned int addr, unsigned int value);
+#endif
 #ifdef __cplusplus
+}
+#endif
+
+#ifdef __vita__
+static inline unsigned long long HostIo_WriteFast_(
+    __UINTPTR_TYPE__ addr, unsigned int size, unsigned long long value) {
+    if (__builtin_constant_p(addr) && size == 4 &&
+        addr >= 0x04000400u && addr < 0x04000600u) {
+        gpu3d_write32((unsigned int)addr, (unsigned int)value);
+        return value;
+    }
+    return HostIo_Write(addr, size, value);
 }
 #endif
 
@@ -34,7 +49,11 @@ template <class T> struct IoUnqual_<volatile T> { typedef T type; };
 #endif
 #define IO_ADDR_(p) ((__UINTPTR_TYPE__)(p))
 #define IO_R(p) ((IO_T_(p))HostIo_Read(IO_ADDR_(p), sizeof(*(p))))
+#ifdef __vita__
+#define IO_W(p, v) ((IO_T_(p))HostIo_WriteFast_(IO_ADDR_(p), sizeof(*(p)), (unsigned long long)(IO_T_(p))(v)))
+#else
 #define IO_W(p, v) ((IO_T_(p))HostIo_Write(IO_ADDR_(p), sizeof(*(p)), (unsigned long long)(IO_T_(p))(v)))
+#endif
 #define IO_RMW_(p, op, v) IO_W(p, IO_R(p) op (v))
 #define IO_OR(p, v) IO_RMW_(p, |, v)
 #define IO_AND(p, v) IO_RMW_(p, &, v)

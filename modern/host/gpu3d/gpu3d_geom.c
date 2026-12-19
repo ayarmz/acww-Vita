@@ -24,6 +24,7 @@ static Mtx sProj, sPos, sVec, sTex, sClip;
 static Mtx sProjStack, sTexStack, sPosStack[32], sVecStack[32];
 static int sProjSP, sTexSP, sPosSP;
 static int sClipDirty = 1;
+static u32 sClipGen = 1;
 
 // vertex and polygon state
 static s16 sVtx[3];                     // the last vertex's coordinates (VTX_XY and friends change two of them)
@@ -47,11 +48,46 @@ static int sStripValid;                 // ... if the next polygon can share the
 static s32 sPosResult[4];
 static s16 sVecResult[3];
 
-// the two banks of vertex and polygon RAM: one filled by the geometry engine, one drawn
-static G3Vertex sVertexRam[2][MAX_VERTICES];
-static G3Polygon sPolyRam[2][MAX_POLYGONS];
+#ifdef ACWW_VITAGL_RENDER
+enum { G3_BANKS = 3 };
+#else
+enum { G3_BANKS = 2 };
+#endif
+
+// the banks of vertex and polygon RAM: one filled by the geometry engine, others drawn/queued
+static G3Vertex sVertexRam[G3_BANKS][MAX_VERTICES];
+static G3Polygon sPolyRam[G3_BANKS][MAX_POLYGONS];
 static int sBank;
 static int sNumVerts, sNumPolys, sNumOpaque;
+#ifdef ACWW_VITAGL_RENDER
+static G3Seg sSegRam[G3_BANKS][MAX_SEGS];
+static int sNumSegs;
+static G3GpuDraw sGpuDrawRam[G3_BANKS][MAX_GPU_DRAWS];
+static int sNumGpuDraws;
+static u16 sCurSeg = NO_SEG;
+static u32 sListSerial;
+static float sInvView[12];
+static u8 sInvViewValid;
+
+void gpu3d_vita_set_inv_view(const s32 inv_view[12]) {
+    if (!inv_view) { sInvViewValid = 0; return; }
+    for (int i = 0; i < 12; i++) sInvView[i] = (float)inv_view[i] * (1.0f / 4096.0f);
+    sInvViewValid = 1;
+}
+
+static inline void g3_seg_set_world(G3Seg *sg, s32 x, s32 y, s32 z) {
+    if (!sInvViewValid) { sg->has_world = 0; return; }
+    const float k = 1.0f / 4096.0f;
+    const float fx = (float)x * k, fy = (float)y * k, fz = (float)z * k;
+    const float vx = fx * ((float)sPos.m[0] * k) + fy * ((float)sPos.m[4] * k) + fz * ((float)sPos.m[8] * k)  + (float)sPos.m[12] * k;
+    const float vy = fx * ((float)sPos.m[1] * k) + fy * ((float)sPos.m[5] * k) + fz * ((float)sPos.m[9] * k)  + (float)sPos.m[13] * k;
+    const float vz = fx * ((float)sPos.m[2] * k) + fy * ((float)sPos.m[6] * k) + fz * ((float)sPos.m[10] * k) + (float)sPos.m[14] * k;
+    sg->world[0] = vx * sInvView[0] + vy * sInvView[3] + vz * sInvView[6] + sInvView[9];
+    sg->world[1] = vx * sInvView[1] + vy * sInvView[4] + vz * sInvView[7] + sInvView[10];
+    sg->world[2] = vx * sInvView[2] + vy * sInvView[5] + vz * sInvView[8] + sInvView[11];
+    sg->has_world = 1;
+}
+#endif
 static int sRamOverflow;
 G3RenderState gG3Render;
 const uint8_t *const *gG3Banks;
@@ -272,6 +308,10 @@ static void update_clip(void) {
     sClip = sProj;
     mtx_mult(&sClip, &sPos);  // clip = position * projection
     sClipDirty = 0;
+    sClipGen++;
+#ifdef ACWW_VITAGL_RENDER
+    sCurSeg = NO_SEG;
+#endif
 }
 
 // the matrix (or matrices) a command of the current mode changes: mode 0 projection, 1 position, 2 position and
@@ -416,24 +456,38 @@ static void lighting(void) {
     s32 n9[3] = {n[0] >> 3, n[1] >> 3, n[2] >> 3};
     s32 c[3] = {sEmission[0] << 14, sEmission[1] << 14, sEmission[2] << 14};
     g3_feature(F_LIGHT);
-    for (int l = 0; l < 4; l++) {
-        if (!(sCurPolyAttr & (1u << l))) continue;
-        const s16 *L = sLightDir[l];
-        // (the diffuse level: the products of the reversed light vector and the normal each cut to 9 fractional
-        // bits, then added; not limited above: fitted to melonDS)
-        s32 diffuse = ((-L[0] * n9[0]) >> 9) + ((-L[1] * n9[1]) >> 9) + ((-L[2] * n9[2]) >> 9);
-        if (diffuse < 0) diffuse = 0;
-        // the half vector between the light and the line of sight (0, 0, -1)
-        s32 shine = -((L[0] >> 1) * n9[0] + (L[1] >> 1) * n9[1] + ((L[2] - 0x200) >> 1) * n9[2]) >> 10;
-        if (shine < 0) shine = 0;
-        if (shine > 255) shine = 255;
-        shine = (shine * shine) >> 8;
-        if (sShininessOn) { shine = sShininess[shine >> 1]; g3_feature(F_SHININESS_TABLE); }
-        for (int k = 0; k < 3; k++) {  // (the sums keep 14 fractional bits: fitted to melonDS)
-            s32 lc = sLightColor[l][k];
-            c[k] += sSpecular[k] * lc * shine << 1;
-            c[k] += sDiffuse[k] * lc * diffuse;
-            c[k] += sAmbient[k] * lc << 9;
+    if ((sSpecular[0] | sSpecular[1] | sSpecular[2]) == 0) {
+        for (int l = 0; l < 4; l++) {
+            if (!(sCurPolyAttr & (1u << l))) continue;
+            const s16 *L = sLightDir[l];
+            s32 diffuse = ((-L[0] * n9[0]) >> 9) + ((-L[1] * n9[1]) >> 9) + ((-L[2] * n9[2]) >> 9);
+            if (diffuse < 0) diffuse = 0;
+            for (int k = 0; k < 3; k++) {
+                s32 lc = sLightColor[l][k];
+                c[k] += sDiffuse[k] * lc * diffuse;
+                c[k] += sAmbient[k] * lc << 9;
+            }
+        }
+    } else {
+        for (int l = 0; l < 4; l++) {
+            if (!(sCurPolyAttr & (1u << l))) continue;
+            const s16 *L = sLightDir[l];
+            // (the diffuse level: the products of the reversed light vector and the normal each cut to 9 fractional
+            // bits, then added; not limited above: fitted to melonDS)
+            s32 diffuse = ((-L[0] * n9[0]) >> 9) + ((-L[1] * n9[1]) >> 9) + ((-L[2] * n9[2]) >> 9);
+            if (diffuse < 0) diffuse = 0;
+            // the half vector between the light and the line of sight (0, 0, -1)
+            s32 shine = -((L[0] >> 1) * n9[0] + (L[1] >> 1) * n9[1] + ((L[2] - 0x200) >> 1) * n9[2]) >> 10;
+            if (shine < 0) shine = 0;
+            if (shine > 255) shine = 255;
+            shine = (shine * shine) >> 8;
+            if (sShininessOn) { shine = sShininess[shine >> 1]; g3_feature(F_SHININESS_TABLE); }
+            for (int k = 0; k < 3; k++) {  // (the sums keep 14 fractional bits: fitted to melonDS)
+                s32 lc = sLightColor[l][k];
+                c[k] += sSpecular[k] * lc * shine << 1;
+                c[k] += sDiffuse[k] * lc * diffuse;
+                c[k] += sAmbient[k] * lc << 9;
+            }
         }
     }
     for (int k = 0; k < 3; k++) c[k] >>= 14;
@@ -448,6 +502,14 @@ static s64 floor_div(s64 a, s64 b) {
 }
 // the viewport transform (GBATEK "DS 3D Viewport"): x = (x + w) * width / 2w + x1, y the same from the bottom; W and
 // the coordinate are first shifted right once when W has more than 16 bits
+#ifdef ACWW_VITAGL_RENDER
+static const s64 sClipNum[3] = {128 + GPU3D_WIDE_X, 96 + GPU3D_WIDE_Y, 1};
+static const s64 sClipDen[3] = {128, 96, 1};
+#else
+static const s64 sClipNum[3] = {1, 1, 1};
+static const s64 sClipDen[3] = {1, 1, 1};
+#endif
+#ifndef ACWW_VITAGL_RENDER
 static void screen_position(G3Vertex *v) {
     if (v->screenDone) return;
     s64 w = v->pos[3];
@@ -455,31 +517,41 @@ static void screen_position(G3Vertex *v) {
     s64 ws = w >> s;
     if (ws == 0) ws = 1;  // (a point at the eye)
     s64 nx = ((s64)v->pos[0] + w) >> s, ny = (-(s64)v->pos[1] + w) >> s;
-    v->x = (s32)(floor_div(nx * sViewport[4], ws * 2) + sViewport[0]) & 0x1ff;
-    v->y = (s32)(floor_div(ny * sViewport[5], ws * 2) + sViewport[3]) & 0x1ff;  // (192 for the bottom edge: no 8-bit wrap)
-    v->hx = (s32)(floor_div(nx * sViewport[4] * 16, ws * 2) + sViewport[0] * 16) & 0x1fff;
-    v->hy = (s32)(floor_div(ny * sViewport[5] * 16, ws * 2) + sViewport[3] * 16) & 0x1fff;
+    s64 hx = floor_div(nx * sViewport[4] * 16, ws * 2) + sViewport[0] * 16;
+    s64 hy = floor_div(ny * sViewport[5] * 16, ws * 2) + sViewport[3] * 16;
+    v->x = (s32)(hx >> 4) & 0x1ff;
+    v->y = (s32)(hy >> 4) & 0x1ff;  // (192 for the bottom edge: no 8-bit wrap)
+#ifdef ACWW_VITAGL_RENDER
+    v->hx = (s32)hx;
+    v->hy = (s32)hy;
+#else
+    v->hx = (s32)hx & 0x1fff;
+    v->hy = (s32)hy & 0x1fff;
+#endif
     v->screenDone = 1;
 }
+#endif
 
-// clipping against one plane (comp 0 x, 1 y, 2 z; sign +1: c <= w, -1: c >= -w); Sutherland-Hodgman, new vertices
+// clipping against one plane (comp 0 x, 1 y, 2 z; sign +1: c <= num/den*w, -1: c >= -num/den*w); Sutherland-Hodgman, new vertices
 // interpolated from the vertex inside
 static G3Vertex sClipBuf[2][10];
 static void clip_interp(G3Vertex *o, const G3Vertex *in, const G3Vertex *out, int comp, int sign) {
-    s64 din = (s64)in->pos[3] - sign * (s64)in->pos[comp];
-    s64 dout = (s64)out->pos[3] - sign * (s64)out->pos[comp];
+    s64 num = sClipNum[comp], dn = sClipDen[comp];
+    s64 din = num * (s64)in->pos[3] - sign * dn * (s64)in->pos[comp];
+    s64 dout = num * (s64)out->pos[3] - sign * dn * (s64)out->pos[comp];
     s64 den = din - dout;
     // from the vertex outside towards the one inside, truncated towards zero (dout <= 0 < din: -dout / den >= 0)
 #define LERP(a, b) ((s32)((b) + (((s64)(a) - (b)) * -dout) / den))
     for (int i = 0; i < 4; i++) o->pos[i] = LERP(in->pos[i], out->pos[i]);
-    o->pos[comp] = sign * o->pos[3];
+    o->pos[comp] = sign * (s32)(num * (s64)o->pos[3] / dn);
+#ifndef ACWW_VITAGL_RENDER
     {   // (the 5-bit colours from the vertex inside, rounded up; when that vertex is the crossing of the same edge
         // with this axis's other plane, from the edge's far end instead: fitted to melonDS)
         const s32 *ic = in->color;
         s64 cdin = din, cden = den;
         if (in->farAxis == comp + 1) {
             ic = in->farColor;
-            cdin = (s64)in->farPos[3] - sign * (s64)in->farPos[comp];
+            cdin = num * (s64)in->farPos[3] - sign * dn * (s64)in->farPos[comp];
             cden = cdin - dout;
         }
         for (int i = 0; i < 3; i++) {  // (from the larger colour towards the smaller by a factor rounded up to 16
@@ -497,16 +569,18 @@ static void clip_interp(G3Vertex *o, const G3Vertex *in, const G3Vertex *out, in
     memcpy(o->farPos, out->pos, sizeof o->farPos);
     memcpy(o->farColor, out->color, sizeof o->farColor);
     for (int i = 0; i < 2; i++) o->tex[i] = (s16)LERP(in->tex[i], out->tex[i]);
-#undef LERP
     o->dbgClips = (u8)(in->dbgClips + out->dbgClips + 1);
     for (int i = 0; i < 3; i++) o->dbgClip[i] = in->color[i], o->dbgClip[3 + i] = out->color[i];
     o->dbgClip[6] = (s32)din;
     o->dbgClip[7] = (s32)dout;
     o->clipped = 1;
     o->screenDone = 0;
+#endif
+#undef LERP
 }
 static int inside(const G3Vertex *v, int comp, int sign) {
-    return sign > 0 ? v->pos[comp] <= v->pos[3] : v->pos[comp] >= -v->pos[3];
+    s64 c = sClipDen[comp] * (s64)v->pos[comp], w = sClipNum[comp] * (s64)v->pos[3];
+    return sign > 0 ? c <= w : c >= -w;
 }
 static int clip_plane(G3Vertex *dst, const G3Vertex *src, int n, int comp, int sign) {
     int m = 0;
@@ -587,7 +661,9 @@ static void submit_polygon(void) {
     sPolyOutcome = 0;
     sPolyNOut = 0;
     if (culled) {
+#ifndef ACWW_VITAGL_RENDER
         debug_tex_poly("culled", v, nv, 0);
+#endif
         g3_feature(F_CULLED);
         sStripValid = 0;
         sPolyOutcome = 1;
@@ -597,12 +673,34 @@ static void submit_polygon(void) {
     G3Vertex *cv;
     int clipped;
     sFarHidden = 0;
+#ifdef ACWW_VITAGL_RENDER
+    // Let the Vita GPU clip polygons in hardware (matching acww-3ds): keeps every vertex at its exact
+    // original object coordinates so 60 FPS clip-matrix replay has zero ground seams or near-plane streaks.
+    int n = nv;
+    cv = v;
+    clipped = 0;
+    {
+        int anyFront = 0;
+        for (int i = 0; i < nv; i++) {
+            if (v[i].pos[3] > 0) anyFront = 1;
+            if (v[i].pos[2] > v[i].pos[3]) {
+                if (!(attr & (1u << 12))) { sFarHidden = 1; n = 0; break; }
+            }
+        }
+        if (!anyFront) n = 0;
+    }
+#else
     int n = clip_polygon(v, nv, &cv, attr >> 12 & 1, &clipped);
+#endif
     sPolyOutcome = n == 0 ? (sFarHidden ? 3 : 2) : 0;
+#ifndef ACWW_VITAGL_RENDER
     debug_tex_poly(n ? "kept" : "clipped away", v, nv, n);
+#endif
     sPolyNOut = n;
     sPolyClipped = clipped;
+#ifndef ACWW_VITAGL_RENDER
     { static int dbg = -1; if (dbg < 0) dbg = getenv("ACWW_GPU3D_DEBUGPOLY") ? atoi(getenv("ACWW_GPU3D_DEBUGPOLY")) : 0; if (dbg > 0) { dbg--; fprintf(stderr, "poly attr %08x n %d -> %d clipped %d:", attr, nv, n, clipped); for (int i = 0; i < nv; i++) fprintf(stderr, " (%d %d %d %d)", v[i].pos[0], v[i].pos[1], v[i].pos[2], v[i].pos[3]); fprintf(stderr, "\n"); } }
+#endif
     if (clipped) g3_feature(F_CLIP);
     // a strip's polygon hidden by the far plane still leaves a polygon of the two vertices it shares with the
     // previous one (fitted to melonDS)
@@ -628,7 +726,14 @@ static void submit_polygon(void) {
         return;
     }
     G3Polygon *poly = &sPolyRam[sBank][sNumPolys];
+#ifdef ACWW_VITAGL_RENDER
+    poly->shadowMask = 0;
+    poly->shadow = 0;
+    poly->line = 0;
+    poly->degenerate = 0;
+#else
     memset(poly, 0, sizeof *poly);
+#endif
     poly->index = sNumPolys;
     G3Vertex *ram = sVertexRam[sBank];
     if (phantom) {  // (the two in the order the polygon has them: odd triangles newer first)
@@ -691,6 +796,9 @@ static void submit_polygon(void) {
     // follow it); W for the rasteriser's perspective correction is normalised to 16 bits (in steps of 4 bits, the
     // same shift for every vertex of the polygon)
     poly->wbuffer = (u8)(sFlushParam >> 1 & 1);
+#ifdef ACWW_VITAGL_RENDER
+    poly->sortKey = poly->translucent ? 0x10000u : 0;
+#else
     s32 ytop = 192, ybot = 0, xtop = 0, xbot = 0;
     int vtop = 0, vbot = 0;
     int wsize = 0;
@@ -743,6 +851,7 @@ static void submit_polygon(void) {
             }
         }
     }
+#endif
     sNumPolys++;
     if (!poly->translucent) sNumOpaque++;
 }
@@ -754,8 +863,38 @@ static void submit_vertex(void) {
     s64 x = sVtx[0], y = sVtx[1], z = sVtx[2];
     for (int i = 0; i < 4; i++)
         v->pos[i] = (s32)((x * sClip.m[i] + y * sClip.m[4 + i] + z * sClip.m[8 + i] + 0x1000 * (s64)sClip.m[12 + i]) >> 12);
+#ifdef ACWW_VITAGL_RENDER
+    if (sCurSeg == NO_SEG && sNumSegs < MAX_SEGS) {
+        G3Seg *sg = &sSegRam[sBank][sNumSegs];
+        memcpy(sg->m, sClip.m, sizeof sg->m);
+        sg->sig = 2166136261u;
+        sg->n = 0;
+        sg->paired = 0;
+        sg->has_world = 0;
+        sCurSeg = (u16)sNumSegs++;
+    }
+    v->obj[0] = (s32)x;
+    v->obj[1] = (s32)y;
+    v->obj[2] = (s32)z;
+    v->seg = sCurSeg;
+    if (sCurSeg != NO_SEG) {
+        G3Seg *sg = &sSegRam[sBank][sCurSeg];
+        if (sg->n < 4) {
+            if (sg->n == 0) {
+                sg->anchor[0] = (s32)x; sg->anchor[1] = (s32)y; sg->anchor[2] = (s32)z;
+                g3_seg_set_world(sg, (s32)x, (s32)y, (s32)z);
+            }
+            sg->sig = (sg->sig ^ (u32)v->obj[0]) * 16777619u;
+            sg->sig = (sg->sig ^ (u32)v->obj[1]) * 16777619u;
+            sg->sig = (sg->sig ^ (u32)v->obj[2]) * 16777619u;
+            sg->n++;
+        }
+    }
+#endif
     for (int i = 0; i < 3; i++) v->color[i] = sVtxColor[i] ? sVtxColor[i] << 4 | 0xf : 0;
+#ifndef ACWW_VITAGL_RENDER
     v->dbgLight = sCurLightRec;
+#endif
     if ((sTexParam >> 30) == 3) {  // texture coordinates from the vertex
         for (int i = 0; i < 2; i++)
             v->tex[i] = (s16)(((x * sTex.m[i] + y * sTex.m[4 + i] + z * sTex.m[8 + i]) >> 24) + sTexRaw[i]);
@@ -763,10 +902,12 @@ static void submit_vertex(void) {
         v->tex[0] = sTexCoord[0];
         v->tex[1] = sTexCoord[1];
     }
+#ifndef ACWW_VITAGL_RENDER
     v->clipped = 0;
     v->farAxis = 0;
     v->dbgClips = 0;
     v->screenDone = 0;
+#endif
     sVtxInPoly++;
     sVtxCount++;
     switch (sPolyType) {
@@ -849,6 +990,7 @@ void gpu3d_debug_history(void) {
     fprintf(stderr, "\n");
 }
 static void execute(u8 cmd, const u32 *p) {
+#ifndef ACWW_VITAGL_RENDER
     {   // (diagnostics: ACWW_GPU3D_CMDLOG=<frame>: every command executed in that frame, with the texture param)
         static long f = -2;
         if (f == -2) f = getenv("ACWW_GPU3D_CMDLOG") ? atol(getenv("ACWW_GPU3D_CMDLOG")) : -1;
@@ -856,6 +998,7 @@ static void execute(u8 cmd, const u32 *p) {
     }
     sHist[sHistPos & 63].cmd = cmd; sHist[sHistPos & 63].p0 = p[0]; sHist[sHistPos & 63].mode = sMtxMode; sHist[sHistPos++ & 63].sp = sPosSP;
     g3_feature(F_CMD + (cmd & 0x7f));
+#endif
     Mtx a;
     switch (cmd) {
     case 0x10: sMtxMode = p[0] & 3; break;
@@ -1003,7 +1146,9 @@ static void execute(u8 cmd, const u32 *p) {
         sFlushParam = p[0] & 3;
         break;
     case 0x60:
+#ifndef ACWW_VITAGL_RENDER
         { static u32 last = 1; if (p[0] != last && getenv("ACWW_GPU3D_VPLOG")) fprintf(stderr, "viewport %08x frame %llu\n", p[0], (unsigned long long)sFrame); last = p[0]; }
+#endif
         sViewport[0] = p[0] & 0xff;
         sViewport[1] = p[0] >> 8 & 0xff;
         sViewport[2] = p[0] >> 16 & 0xff;
@@ -1023,6 +1168,10 @@ static void execute(u8 cmd, const u32 *p) {
     default: break;
     }
 }
+
+#ifdef ACWW_VITAGL_RENDER
+#include "gpu3d_geom_list_vita.h"
+#endif
 
 static void exec_entry(Entry e) {
     if (sExecCmd < 0) {
@@ -1048,11 +1197,13 @@ static void drain(void) {
 }
 
 // ---- the swap: the polygon list goes to the rasteriser with the rendering registers
+#ifndef ACWW_VITAGL_RENDER
 static int cmp_poly(const void *a, const void *b) {
     const G3Polygon *p = *(G3Polygon *const *)a, *q = *(G3Polygon *const *)b;
     if (p->sortKey != q->sortKey) return p->sortKey < q->sortKey ? -1 : 1;
     return p->index - q->index;  // (stable)
 }
+#endif
 static void do_swap(void) {
     G3RenderState *r = &gG3Render;
     r->npoly = sNumPolys;
@@ -1061,12 +1212,21 @@ static void do_swap(void) {
     if (r->wbuffer) g3_feature(F_WBUFFER);
     else if (r->npoly) g3_feature(F_ZBUFFER_POLYS);
     if (r->manualSort) g3_feature(F_MANUAL_SORT);
+#ifdef ACWW_VITAGL_RENDER
+    int oidx = 0, tidx = sNumOpaque;
+    for (int i = 0; i < sNumPolys; i++) {
+        G3Polygon *p = &sPolyRam[sBank][i];
+        if (!p->translucent) r->poly[oidx++] = p;
+        else r->poly[tidx++] = p;
+    }
+#else
     for (int i = 0; i < sNumPolys; i++) {
         G3Polygon *p = &sPolyRam[sBank][i];
         if (r->manualSort && p->translucent) p->sortKey = 0x10000u;  // (translucent ones in submission order)
         r->poly[i] = p;
     }
     qsort(r->poly, (size_t)sNumPolys, sizeof r->poly[0], cmp_poly);
+#endif
     r->dispcnt = sDispCnt;
     r->clearColor = sRegs[(0x350 - 0x320) / 2];
     r->clearAttrHi = sRegs[(0x352 - 0x320) / 2];
@@ -1078,7 +1238,25 @@ static void do_swap(void) {
     r->fogColor = sRegs[(0x358 - 0x320) / 2] | (u32)sRegs[(0x35a - 0x320) / 2] << 16;
     r->fogOffset = sRegs[(0x35c - 0x320) / 2] & 0x7fff;
     for (int i = 0; i < 32; i++) r->fogTable[i] = (u8)(sRegs[(0x360 - 0x320) / 2 + i / 2] >> (8 * (i & 1))) & 0x7f;
-    sBank ^= 1;
+#ifdef ACWW_VITAGL_RENDER
+    r->segs = sSegRam[sBank];
+    r->nseg = sNumSegs;
+    r->gpuDraws = sGpuDrawRam[sBank];
+    r->ngpuDraws = sNumGpuDraws;
+    r->listSerial = ++sListSerial;
+    memcpy(r->vramCnt, gG3VramCnt, sizeof r->vramCnt);
+    {
+        extern uint32_t host_vram_tex_gen(void);
+        r->texVramGen = host_vram_tex_gen();
+    }
+    memcpy(r->invView, sInvView, sizeof r->invView);
+    r->hasInvView = sInvViewValid;
+    sInvViewValid = 0;
+    sNumSegs = 0;
+    sNumGpuDraws = 0;
+    sCurSeg = NO_SEG;
+#endif
+    sBank = (sBank + 1) % G3_BANKS;
     sNumPolys = sNumVerts = sNumOpaque = 0;
     sStripValid = 0;
     sFlushPending = 0;
@@ -1099,6 +1277,12 @@ void gpu3d_reset(void) {
     sPackLeft = sPackParamsLeft = 0;
     sExecCmd = -1;
     sNumPolys = sNumVerts = sNumOpaque = 0;
+#ifdef ACWW_VITAGL_RENDER
+    sNumSegs = 0;
+    sNumGpuDraws = 0;
+    sCurSeg = NO_SEG;
+    sInvViewValid = 0;
+#endif
     memset(&gG3Render, 0, sizeof gG3Render);
     if (sFeaturesOn < 0) sFeaturesOn = getenv("ACWW_GPU3D_FEATURES") ? atoi(getenv("ACWW_GPU3D_FEATURES")) : 0;
 }
@@ -1124,7 +1308,15 @@ void gpu3d_write32(uint32_t addr, uint32_t v) {
     if (addr >= 0x04000400 && addr < 0x04000440) gxfifo_write(v);
     else if (addr >= 0x04000440 && addr < 0x04000600) {
         u8 cmd = (u8)((addr - 0x04000400) >> 2);
-        if (is_command(cmd)) fifo_put(cmd, v);
+        if (is_command(cmd)) {
+#ifdef ACWW_VITAGL_RENDER
+            if (!sFlushPending && sPipeN == 0 && sFifoN == 0) {
+                exec_entry((Entry){cmd, v});
+                return;
+            }
+#endif
+            fifo_put(cmd, v);
+        }
     } else if (addr == 0x04000600) {
         if (v & 0x8000) {  // acknowledge the stack error: the projection stack pointer is reset too
             sGxStat &= ~0x8000u;
@@ -1138,6 +1330,20 @@ void gpu3d_write32(uint32_t addr, uint32_t v) {
         return;
     }
     drain();
+}
+
+void gpu3d_write32_block(const uint32_t *v, uint32_t n) {
+    if (!sGeomOn) { g3_feature(F_GEOM_OFF_WRITE); return; }
+#ifdef ACWW_VITAGL_RENDER
+    if (n >= 16 && !sFlushPending && sPipeN == 0 && sFifoN == 0 && sExecCmd < 0) {
+        if (sPackParamsLeft == 0 && dl_try(v, n, 0)) return;
+        if (sPackParamsLeft > 0 && sPackParamsLeft == kParams[sPackCmds & 0xff] && dl_try(v, n, sPackCmds)) return;
+    }
+#endif
+    for (uint32_t i = 0; i < n; i++) {
+        gxfifo_write(v[i]);
+        drain();
+    }
 }
 
 static u32 gxstat(void) {
@@ -1175,7 +1381,12 @@ uint32_t gpu3d_read32(uint32_t addr) {
 }
 
 void gpu3d_frame(const uint8_t *const bank[9]) {
-    gG3Banks = bank;
+    {   // keep our own copy of the 9 bank pointers: the caller's array may not outlive this call (a later reader, e.g. the
+    // vitaGL backend, would otherwise read a dangling array -> garbage pointer / read violation)
+    static const uint8_t *sBankCopy[9];
+    for (int bi = 0; bi < 9; bi++) sBankCopy[bi] = bank ? bank[bi] : 0;
+    gG3Banks = bank ? sBankCopy : 0;
+}
     sFrame++;
     sVtxPipe = sNrmPipe = sPolyPipe = sSlotCtr = 0;  // (a frame of time: the pipelines are done)
     sSlots = 1;
@@ -1193,7 +1404,9 @@ void gpu3d_frame(const uint8_t *const bank[9]) {
         drain();
     }
     if (sDispCnt & 1) {}
+#ifndef ACWW_VITAGL_RENDER
     g3_render();
+#endif
 }
 
 const uint32_t *gpu3d_lines(void) { return g3_frame_lines(); }
@@ -1225,6 +1438,14 @@ void gpu3d_state(Gpu3dState *s) {
 int gpu3d_poly_count(void) { return gG3Render.npoly; }
 // (diagnostics: one vertex of polygon i of the frame shown, as numbers for fitting: its clip coordinates, the
 // viewport, the lighting inputs, and the polygon's vertices before clipping)
+#ifdef ACWW_VITAGL_RENDER
+void gpu3d_debug_vertex(int i, int k, FILE *f) { (void)i; (void)k; (void)f; }
+void gpu3d_debug_poly(int i) { (void)i; }
+int gpu3d_poly_get(int i, Gpu3dVertexOut *v, uint32_t *attr, uint32_t *texparam, uint32_t *texpal, int *flags) {
+    (void)i; (void)v; (void)attr; (void)texparam; (void)texpal; (void)flags;
+    return 0;
+}
+#else
 void gpu3d_debug_vertex(int i, int k, FILE *f) {
     if (i < 0 || i >= gG3Render.npoly) return;
     const G3Polygon *p = gG3Render.poly[i];
@@ -1292,6 +1513,7 @@ int gpu3d_poly_get(int i, Gpu3dVertexOut *v, uint32_t *attr, uint32_t *texparam,
     *flags = p->facing | p->translucent << 1 | p->shadowMask << 2 | p->shadow << 3;
     return p->nv;
 }
+#endif
 
 void gpu3d_print_features(void) {
     static const char *const kNames[] = {

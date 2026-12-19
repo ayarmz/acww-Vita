@@ -106,6 +106,29 @@ SYM(host_coro_boot):
     blr x19
     brk #0
 
+#elif defined(__arm__)
+
+    .syntax unified
+    .arm
+    .globl SYM(host_coro_switch)
+    .type SYM(host_coro_switch), %function
+SYM(host_coro_switch):
+    push {r3, r4-r11, lr}
+    vpush {d8-d15}
+    str sp, [r0]
+    mov sp, r1
+    vpop {d8-d15}
+    pop {r3, r4-r11, lr}
+    bx lr
+
+// r4 = fn, r5 = arg
+    .globl SYM(host_coro_boot)
+    .type SYM(host_coro_boot), %function
+SYM(host_coro_boot):
+    mov r0, r5
+    blx r4
+    udf #0
+
 #elif !(defined(__x86_64__) && defined(_WIN32))
 #error "coro_switch.S: no stack switch for this CPU yet"
 #endif

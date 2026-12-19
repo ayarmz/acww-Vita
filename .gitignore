@@ -34,3 +34,8 @@ build_host_win64*.ninja
 build_host64_asan.ninja
 build_host*_oracle.ninja
 /toolchains/
+
+build-vita/
+*.bak_*
+*.nds
+*.vpk

@@ -2213,6 +2213,10 @@ FieldVillagerAi *FieldVillagerAi::initAi() {
     focusRange.posX = 0x10000;
     focusRange.negZ = 0x1a000;
     focusRange.posZ = 0xa000;
+#ifdef __vita__
+    // PS Vita 16:9 wide view (GPU3D_WIDE_X = 42): widen villager active walk range to match 16:9 screen edges
+    focusRange.negX = focusRange.posX = 0x10000 * (128 + 42) / 128 + 0x2000;
+#endif
     cooldown = 0;
     route.reset();
     stateTimer = 0;

@@ -15,11 +15,55 @@ typedef uint32_t u32;
 typedef uint64_t u64;
 
 enum { MAX_VERTICES = 6144, MAX_POLYGONS = 2048 };
+#ifdef ACWW_VITAGL_RENDER
+enum { MAX_SEGS = 2048, NO_SEG = 0xffff, MAX_GPU_DRAWS = 2048 };
+typedef struct {
+    float pos[3];
+    float cn[3];
+    float tc[2];
+} G3GpuVertex;
+
+typedef struct {
+    uint32_t first;
+    uint32_t count;
+    uint32_t attr;
+    uint32_t texparam;
+    uint32_t texpal;
+    uint8_t glit;
+    uint8_t translucent;
+    uint8_t wbuffer;
+    uint8_t pad;
+    uint16_t seg;
+    float clip[16];
+    float base[4];
+    float ldir[4][4];
+    float lcol[4][4];
+    float tex_sb[4];
+} G3GpuDraw;
+
+int gpu3d_vita_mesh_store(const G3GpuVertex *v, uint32_t count, uint32_t *first_out);
+
+typedef struct G3Seg {
+    s32 m[16];       // clip matrix (20.12)
+    s32 m0[16];      // paired clip matrix from previous list (filled by gpu3d_vitagl)
+    s32 anchor[3];   // object coordinates of the first vertex under this matrix
+    float world[3];  // 3D world-space position of anchor (camera-independent)
+    u32 sig;         // FNV-1a hash of the first up to 4 vertices' object coordinates
+    int n;           // vertices hashed into sig (0..4)
+    u8 paired;       // 1 if m0 differs from m (paired with previous list)
+    u8 has_world;    // 1 if world[] is valid (computed via sPos * invViewMtx)
+} G3Seg;
+#endif
 
 typedef struct G3Vertex {
     s32 pos[4];       // clip coordinates x, y, z, w
+#ifdef ACWW_VITAGL_RENDER
+    s32 obj[3];       // object coordinates (for 20->60 FPS clip-matrix replay, acww-3ds style)
+    u16 seg;          // index into G3RenderState::segs (NO_SEG if none)
+#endif
     s32 color[3];     // 5-bit colour << 4 | 0xf when non-zero (9 bits: clipping interpolates in that precision)
     s16 tex[2];       // texture coordinates (1.11.4)
+#ifndef ACWW_VITAGL_RENDER
     u8 clipped;       // made by clipping (or of a clipped polygon): not shared with the next polygon of a strip
     u8 screenDone;
     s32 x, y;         // screen position (9 and 8 bits)
@@ -29,21 +73,28 @@ typedef struct G3Vertex {
     s32 farPos[4], farColor[3];  // (an edge crossing both planes of an axis: the second crossing from there)
     u8 dbgClips;      // (diagnostics: the interpolations behind it; for the last one the inside and outside
     s32 dbgClip[8];   // colours, din, dout)
+#endif
 } G3Vertex;
 
 typedef struct G3Polygon {
     G3Vertex *v[10];
     int nv;
+#ifndef ACWW_VITAGL_RENDER
     s32 z[10];        // depth value per vertex (24-bit Z, or W)
     s32 w[10];        // W per vertex
+#endif
     u32 attr, texparam, texpal;
     u8 wbuffer, facing, translucent, shadowMask, shadow, line, degenerate;
+#ifndef ACWW_VITAGL_RENDER
     int vtop, vbottom;  // vertex indices of the top and bottom
     s32 ytop, ybottom, xtop, xbottom;
+#endif
     u32 sortKey;
     int index;          // submission order
+#ifndef ACWW_VITAGL_RENDER
     G3Vertex orig[4];   // (diagnostics: the vertices before clipping)
     int norig;
+#endif
 } G3Polygon;
 
 // the polygon list the rasteriser draws (handed over at the swap) and the rendering registers latched with it
@@ -60,6 +111,17 @@ typedef struct G3RenderState {
     u32 fogColor;
     u16 fogOffset;
     u8 fogTable[32];
+#ifdef ACWW_VITAGL_RENDER
+    G3Seg *segs;
+    int nseg;
+    G3GpuDraw *gpuDraws;
+    int ngpuDraws;
+    u32 listSerial;
+    u8 vramCnt[9];
+    u32 texVramGen;
+    float invView[12]; // 4x3 inverse view matrix (world units) for camera-cut detection
+    u8 hasInvView;
+#endif
 } G3RenderState;
 
 extern G3RenderState gG3Render;

@@ -12,10 +12,15 @@ extern const T6 data_02139f54[16];
 #define data_02139f56 HOST_LABEL(const T6 (*)[], data_02139f56)
 #define data_02139f58 HOST_LABEL(const T6 (*)[], data_02139f58)
 s32 GX_ResetBankForTex(void);
+u32 GX_GetBankForTex(void);
 
 // GX_BeginLoadTex
 void GX_BeginLoadTex(void) {
+#ifdef __vita__
+    s32 i = (s32)GX_GetBankForTex();
+#else
     s32 i = GX_ResetBankForTex();
+#endif
     data_021fcc00 = i;
     data_021fcbf4 = (u32)data_02139f54[i].x << 12;
     data_021fcc04 = (u32)data_02139f56[i].x << 12;

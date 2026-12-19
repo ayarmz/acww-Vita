@@ -422,6 +422,10 @@ s32 BuildingActor::getViewRangeX() {
     BuildingInfo_Copy(&t, v < 0x22 ? &data_020d0a7c[v] : &data_020d0a7c[0]);
     s32 r = BuildingInfo_GetViewRangeX(&t) << 13;
     BuildingInfo_Destroy(&t);
+#ifdef __vita__
+    // PS Vita 16:9 wide view (GPU3D_WIDE_X = 42): widen building visibility range so buildings do not pop in at edges
+    r = r * (128 + 42) / 128 + 0x4000;
+#endif
     return r;
 }
 

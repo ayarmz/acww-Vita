@@ -187,17 +187,47 @@ BOOL FS_UnloadOverlayImage(FSOverlayInfo *p) {
 // FS_LoadOverlay
 BOOL FS_LoadOverlay(int target, u32 id) {
     FSOverlayInfo info;
-
+#ifdef __vita__
+    // Decoupled from PAL ROM ARM9 overlay table: US overlays are natively linked.
+    // Always preserve the caller's US overlay id so HostOverlay_Load / Modern_OverlayStarted
+    // cannot be corrupted or skipped by a differing PAL overlay table.
+    MI_CpuFill8(&info, 0, sizeof(info));
+    info.target = target;
+    info.header.id = id;
+    if (target == 0) {
+        FSOverlayInfo romInfo;
+        if (FS_LoadOverlayInfo(&romInfo, target, id) && romInfo.header.id == id) {
+            info = romInfo;
+        }
+    }
+    if (!FS_LoadOverlayImage(&info)) return 0;
+    FS_StartOverlay(&info.header);
+    return 1;
+#else
     if (!FS_LoadOverlayInfo(&info, target, id) || !FS_LoadOverlayImage(&info)) return 0;
     FS_StartOverlay(&info.header);
     return 1;
+#endif
 }
 
 // FS_UnloadOverlay
 BOOL FS_UnloadOverlay(int target, u32 id) {
     FSOverlayInfo info;
+#ifdef __vita__
+    MI_CpuFill8(&info, 0, sizeof(info));
+    info.target = target;
+    info.header.id = id;
+    if (target == 0) {
+        FSOverlayInfo romInfo;
+        if (FS_LoadOverlayInfo(&romInfo, target, id) && romInfo.header.id == id) {
+            info = romInfo;
+        }
+    }
+    return FS_UnloadOverlayImage(&info);
+#else
     if (!FS_LoadOverlayInfo(&info, target, id) || !FS_UnloadOverlayImage(&info)) return 0;
     return 1;
+#endif
 }
 
 // FSi_ReadRomCallback

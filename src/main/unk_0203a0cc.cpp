@@ -38,6 +38,16 @@
 #include "proto/ov003/unk_ov003_0222ee6c.h"
 #include "proto/ov068/unk_ov068_0226647c.h"
 
+#ifdef __vita__
+#include "../../modern/host/vita_port.h"
+#include "../../modern/host/vita_config.h"
+extern "C" {
+    BOOL TalkRequest_IsActive(void);
+    extern volatile u32 gGfxMainOnTop;
+    void gpu3d_vita_set_inv_view(const s32 inv_view[12]);
+}
+#endif
+
 typedef VecFx32 V3;
 
 struct FxVec3 : VecFx32Copy {
@@ -100,9 +110,23 @@ static inline s32 Unk_0203c23c_None() {
     return Unk_0203c23c_Idx(0, 1, 0);
 }
 
+#ifdef __vita__
+#define VITA_CAMERA_PIVOT_LIFT(V) \
+    do { \
+        if (mode == 0 && pitchOffset < 0 && vita_config_get_sky_pivot_lift()) { \
+            s32 _up = -pitchOffset; \
+            if (_up > 0x1400) _up = 0x1400; \
+            (V).y += (_up * 0x7000) / 0x1400; \
+        } \
+    } while (0)
+#else
+#define VITA_CAMERA_PIVOT_LIFT(V) do {} while (0)
+#endif
+
 #define R096_TAIL(V) \
     updateBlend(); \
     Camera_GetLookAtPoint(&V, this); \
+    VITA_CAMERA_PIVOT_LIFT(V); \
     s32 a = getPitch(); \
     s32 b = getYaw(); \
     setLookAtOrbit(&V, a, b, getDistance());
@@ -341,6 +365,59 @@ BOOL Camera::onCreate() {
 }
 
 BOOL Camera::onExecute() {
+#ifdef __vita__
+    {
+        int rx = 0, ry = 0;
+        vita_port_get_stick(&rx, &ry);
+        VitaConfig cfg;
+        vita_config_get(&cfg);
+        if (cfg.invert_cam_y) ry = -ry;
+        const u32 sid = Scene_GetCurrent();
+        const BOOL is_outdoor = (gCurSceneInfo != 0 && gCurSceneInfo->isOutdoor != 0);
+        const BOOL menu_open = MenuCtrl_IsMenuOpen();
+        const BOOL talk_active = TalkRequest_IsActive();
+        const BOOL free_cam = (mode == 0 && !menu_open && !talk_active && gGfxMainOnTop == 0 &&
+                               sid != 0x2c && sid != 0x2d && sid != 0x3f);
+        if (!free_cam) {
+            vita_port_set_sky_peek(0);
+        }
+        if (free_cam) {
+            const s32 qx = (rx * (rx < 0 ? -rx : rx)) / 127;
+            const s32 qy = (ry * (ry < 0 ? -ry : ry)) / 127;
+            const s32 max_yaw = is_outdoor ? 0x1200 : 0x1A00;
+            const s32 target_yaw = (qx * max_yaw) / 127;
+            s32 target_pitch = 0;
+            if (vita_port_get_sky_peek()) {
+                target_pitch = is_outdoor ? -0x1400 : -0x1200;
+            } else if (qy < 0) {
+                target_pitch = (qy * (is_outdoor ? 0x1400 : 0x1200)) / 127;
+            } else if (qy > 0) {
+                target_pitch = (qy * (is_outdoor ? 0x0600 : 0x0A00)) / 127;
+            }
+            const s32 dyaw = target_yaw - (s32)yawOffset;
+            const s32 dpitch = target_pitch - (s32)pitchOffset;
+            yawOffset = (s16)((s32)yawOffset + (dyaw >= 0 ? (dyaw + 1) / 3 : (dyaw - 1) / 3));
+            pitchOffset = (s16)((s32)pitchOffset + (dpitch >= 0 ? (dpitch + 1) / 3 : (dpitch - 1) / 3));
+            if (target_yaw == 0 && yawOffset > -8 && yawOffset < 8) yawOffset = 0;
+            if (target_pitch == 0 && pitchOffset > -8 && pitchOffset < 8) pitchOffset = 0;
+        } else {
+            yawOffset = (s16)(((s32)yawOffset * 3) / 4);
+            pitchOffset = (s16)(((s32)pitchOffset * 3) / 4);
+            if (yawOffset > -8 && yawOffset < 8) yawOffset = 0;
+            if (pitchOffset > -8 && pitchOffset < 8) pitchOffset = 0;
+        }
+        vita_port_update_game_state(
+            (uint8_t)sid,
+            is_outdoor ? 1 : 0,
+            (uint8_t)mode,
+            menu_open ? 1 : 0,
+            talk_active ? 1 : 0,
+            gGfxMainOnTop ? 1 : 0,
+            pitchOffset,
+            yawOffset
+        );
+    }
+#endif
     s32 v[4];
     updateMode();
     Camera_GetLookAtPoint((VecFx32 *)v, this);
@@ -354,6 +431,9 @@ BOOL Camera::onDraw() {
     G3i_PerspectiveW_(data_02135f44[k], data_02135f44[k + 1], aspect, nearClip, farClip, 0x1000, 1, NULL);
     G3i_LookAt_(&lookEye, &lookUp, &lookTarget, 1, pad_00);
     MTX_Inverse43(pad_00, invViewMtx);
+#ifdef __vita__
+    gpu3d_vita_set_inv_view((const s32 *)invViewMtx);
+#endif
     s32 j = (s16)(fovy + fovyOffset) >> 5;
     s32 m = j * 2;
     G3i_PerspectiveW_(data_02135f44[m], data_02135f44[m + 1], aspect, nearClip + nearOffset, farClip + farOffset, 0x1000, 0,
@@ -883,8 +963,10 @@ void Camera::updateMode1() {
             e.y = o.y;
             e.z = o.z;
         }
+#ifndef __vita__
         v.y = v.y + (0x1000 - MenuCtrl_GetTransitionProgress()) * 15;
         e.y = e.y + (0x1000 - MenuCtrl_GetTransitionProgress()) * 2;
+#endif
         if (prevMode == 9) {
             v.y = v.y + Camera_UpdateSway(this);
         }

@@ -27,6 +27,9 @@
 #include "proto/main/unk_02098e90.h"
 #include "proto/main/unk_0209c390.h"
 #include "proto/main/unk_020b7d84.h"
+#ifdef __vita__
+#include "../../modern/host/vita_port.h"
+#endif
 
 
 extern "C" void func_020044dc();
@@ -213,6 +216,14 @@ BOOL MenuManager::onExecute() {
     if (gSoftResetRequested) return TRUE;
     if (TalkRequest_IsActive()) return TRUE;
     if (MenuCtrl_IsIdle()) {
+#ifdef __vita__
+        if (vita_port_take_emote_action()) {
+            TalkRequest_AddMenu(0);
+            sMenuMode = 4;
+            MenuCtrl_SetButtons();
+            return TRUE;
+        }
+#endif
         if (gTouchHeld && gTouchChanged) r = TRUE;
         else r = FALSE;
         if (r && gTouchCurY <= 0x10 && gTouchCurX >= 0xe8) {

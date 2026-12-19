@@ -74,9 +74,10 @@ extern "C" void MailCheck_LoadWordList() {
                     }
                     for (; j < 3; j++) out[j] = z2;
                     out += 3;
+                    cnt++;
                 }
-                cnt++;
             }
+            if (p[n] == 0) break;
             p += n + 1;
         }
         sMailCheckWordEnds[i] = cnt;

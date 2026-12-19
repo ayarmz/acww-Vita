@@ -1,6 +1,10 @@
 #include "proto/autoload_2/unk_0210fa84.h"
 #include "host_mem.h"
 #include "proto/autoload_2/unk_02111ccc.h"
+#ifdef __vita__
+#include "host_labels.h"
+#define data_021fcbe2 HOST_LABEL(u16 *, data_021fcbe2)
+#endif
 // mwcc-flags: -nothumb -O4,p
 typedef unsigned char u8;
 typedef unsigned short u16;
@@ -39,6 +43,12 @@ static inline void copy16(s32 dmaNo, const void *src, void *dest, u32 size) {
 
 // GX_EndLoadTex
 void GX_EndLoadTex(void) {
+#ifdef __vita__
+    data_021fcc08 = 0;
+    data_021fcc04 = 0;
+    data_021fcbf4 = 0;
+    data_021fcc00 = 0;
+#else
     if (data_0213bfec != -1) {
         MI_WaitDma(data_0213bfec);
     }
@@ -47,33 +57,48 @@ void GX_EndLoadTex(void) {
     data_021fcc04 = 0;
     data_021fcbf4 = 0;
     data_021fcc00 = 0;
+#endif
 }
 
 // GX_BeginLoadBGExtPltt
 void GX_BeginLoadTexPltt(void) {
+#ifdef __vita__
+    s32 v = (s32)data_021fcbe2;
+#else
     s32 v = GX_ResetBankForTexPltt();
+#endif
     data_021fcbfc = v;
     data_021fcbf8 = (u32)data_02139f44[v >> 4] << 12;
 }
 
 // GX_LoadBGExtPltt
 void GX_LoadTexPltt(const void *src, u32 offset, u32 size) {
+#ifdef __vita__
+    if (!data_021fcbf8 || !size) return;
+    MIi_CpuCopy32(src, host_vram_lcdc_direct(data_021fcbf8 + offset, size), size);
+#else
     u8 *dest = (u8 *)HostVram_CpuPtr(data_021fcbf8 + offset);  // (a VRAM address: LCDC)
     if (data_0213bfec != -1) {
         MI_DmaCopy32Async(data_0213bfec, src, dest, size, 0, 0);
     } else {
         MIi_CpuCopy32(src, dest, size);
     }
+#endif
 }
 
 // GX_EndLoadBGExtPltt
 void GX_EndLoadTexPltt(void) {
+#ifdef __vita__
+    data_021fcbfc = 0;
+    data_021fcbf8 = 0;
+#else
     if (data_0213bfec != -1) {
         MI_WaitDma(data_0213bfec);
     }
     GX_SetBankForTexPltt(data_021fcbfc);
     data_021fcbfc = 0;
     data_021fcbf8 = 0;
+#endif
 }
 
 // GX_LoadBGPltt (0x05000000)

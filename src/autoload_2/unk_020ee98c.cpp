@@ -33,8 +33,14 @@ extern "C" void SndMgr_PlayTalkVoice(SndMgr *o, s32 mode, u32 kind, u32 a, u32 b
     z = 0;
     switch (mode) {
     case 0:
+#ifdef __vita__
+        if (a == 37 && b == 37) return;
+        if (a == 37) a = 42;
+        if (b == 37) b = 42;
+#else
         if (a == 37) return;
         if (b == 37) return;
+#endif
         if (a == 39 || b == 39) {
             SndMgr_PlaySe(&gSndMgr, 44);
             goto tail;

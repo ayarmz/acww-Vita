@@ -2,6 +2,9 @@
 // The 14 functions of the translation unit 0x02004558-0x0201106c that only mwcc 1.2/base compiles
 // to the original code (see unk_02004558.cpp; same declarations, nothing else is defined here).
 #include "types.h"
+#ifdef __vita__
+#include "../../modern/host/vita_port.h"
+#endif
 #include "proto/main/unk_020b4828.h"
 #include "gfx/VecFx32.h"
 #include "net/CommManager.h"
@@ -818,6 +821,39 @@ void PlayerActor::readInput() {
     } else {
         s32 fast = 0;
         this->actionPressed = fast;
+#ifdef __vita__
+        int vita_lx = 0, vita_ly = 0;
+        vita_port_get_lstick(&vita_lx, &vita_ly);
+        const int vita_run_held = vita_port_get_run_held();
+        u32 vita_lmag = 0;
+        {
+            u32 lsq = (u32)(vita_lx * vita_lx + vita_ly * vita_ly);
+            if (lsq > 0u) {
+                u32 x = lsq, res = 0u, bit = 1u << 14;
+                while (bit > x) bit >>= 2;
+                while (bit != 0u) {
+                    if (x >= res + bit) {
+                        x -= res + bit;
+                        res = (res >> 1) + bit;
+                    } else {
+                        res >>= 1;
+                    }
+                    bit >>= 2;
+                }
+                vita_lmag = res > 127u ? 127u : res;
+            }
+        }
+        const BOOL vita_btn_active = (vita_lmag > 0u) || ((gPad.cur & 0x2ff3u) != 0u);
+        if (vita_btn_active) {
+            mode = 1;
+        } else if (vc) {
+            mode = 2;
+        } else if (this->inputMode == 2) {
+            mode = 1;
+        } else {
+            mode = this->inputMode;
+        }
+#else
         if (this->inputMode == 2) {
             if (vc) mode = 2; else mode = 1;
         } else if (gPad.cur & 0x2ff3) {
@@ -825,6 +861,7 @@ void PlayerActor::readInput() {
         } else if (vc) {
             mode = 2;
         }
+#endif
         if (mode == 2) {
             if (this->action >= 0x1d && this->action <= 0x23) {
                 sp20 = gCamera;
@@ -893,29 +930,77 @@ void PlayerActor::readInput() {
             if (keymask & keys) {
                 mode = 1;
             } else {
+#ifdef __vita__
+                mode = vita_btn_active ? 1 : this->inputMode;
+#else
                 mode = this->inputMode;
+#endif
             }
+#ifdef __vita__
+            if ((keys & 2) || (keys & 0x100) || (keys & 0x200) || vita_run_held) {
+#else
             if ((keys & 2) || (keys & 0x100) || (keys & 0x200)) {
+#endif
                 fast = 1;
             } else {
                 fast = 0;
             }
             u32 kb = *(volatile u16 *)&gPad.trig;
+#ifdef __vita__
+            if (kb & 1) {
+                v4 = 1;
+                this->actionPressed = 1;
+            } else {
+                this->actionPressed = 0;
+            }
+#else
             v4 = 1;
             if (!(kb & 1)) {
                 v4 = 0;
             }
             this->actionPressed = v4;
+#endif
+#ifdef __vita__
+            const int vita_pickup = vita_port_take_pickup_action();
+#endif
             if (gPad.cur & 1) {
                 v10 = 1;
             } else {
                 v10 = 0;
+#ifdef __vita__
+                const BOOL do_pickup = vita_port_is_new_leaf_mode() ? (vita_pickup != 0) : ((gPad.trig & 2) != 0);
+                if (do_pickup) {
+                    v14 = 1;
+                    PlayerActor_OffsetByAngle(&r5c, this, &this->position, &this->rotY, &data_020d5e48);
+                }
+#else
                 if (gPad.trig & 2) {
                     v14 = 1;
                     PlayerActor_OffsetByAngle(&r5c, this, &this->position, &this->rotY, &data_020d5e48);
                 }
+#endif
             }
             keys = gPad.cur;
+#ifdef __vita__
+            if (vita_lmag > 0u) {
+                if (fast && vita_lmag >= 64u) {
+                    this->inputMagnitude = 0x1000;
+                } else {
+                    this->inputMagnitude = (s32)(0x180u + ((vita_lmag * (0xc32u - 0x180u)) / 127u));
+                    fast = 0;
+                }
+                this->inputAngle = Math_Atan2((s32)vita_lx << 5, (s32)vita_ly << 5);
+            } else if ((keys & 0x80) || (keys & 0x40) || (keys & 0x10) || (keys & 0x20)) {
+                if (fast) {
+                    this->inputMagnitude = 0x1000;
+                } else {
+                    this->inputMagnitude = 0xc32;
+                }
+                this->inputAngle = gPad.dir;
+            } else {
+                this->inputMagnitude = 0;
+            }
+#else
             if ((keys & 0x80) || (keys & 0x40) || (keys & 0x10) || (keys & 0x20)) {
                 if (fast) {
                     this->inputMagnitude = 0x1000;
@@ -926,6 +1011,7 @@ void PlayerActor::readInput() {
             } else {
                 this->inputMagnitude = 0;
             }
+#endif
         }
         this->inputRun = fast;
     }
