@@ -12,7 +12,14 @@ static volatile uint32_t g_player_actions = 0;
 static volatile uint32_t g_emote_action = 0;
 static volatile uint32_t g_pickup_action = 0;
 static volatile int g_new_leaf_mode = 0;
-static volatile uint32_t g_touch_tick = 0;
+static int g_touch_hw_down = 0;
+static int g_touch_hw_x = 0xff;
+static int g_touch_hw_y = 0xff;
+static int g_touch_saw_press = 0;
+static int g_touch_press_x = 0xff;
+static int g_touch_press_y = 0xff;
+static int g_touch_saw_release = 0;
+static int g_touch_reported_down = 0;
 static volatile uint32_t g_fps_x10 = 0;
 static volatile int g_sky_peek_manual = 0;
 static volatile uint32_t g_state_seq = 0;
@@ -87,12 +94,73 @@ int vita_port_is_new_leaf_mode(void) {
     return __atomic_load_n(&g_new_leaf_mode, __ATOMIC_RELAXED);
 }
 
-void vita_port_inc_touch_tick(void) {
-    __atomic_fetch_add(&g_touch_tick, 1u, __ATOMIC_RELEASE);
+void vita_port_update_touch(int down, int x, int y) {
+    if (down) {
+        if (x < 0) x = 0;
+        if (x > 255) x = 255;
+        if (y < 0) y = 0;
+        if (y > 191) y = 191;
+        if (!g_touch_hw_down) {
+            g_touch_saw_press = 1;
+            g_touch_press_x = x;
+            g_touch_press_y = y;
+        }
+        g_touch_hw_down = 1;
+        g_touch_hw_x = x;
+        g_touch_hw_y = y;
+    } else {
+        if (g_touch_hw_down || g_touch_reported_down) {
+            g_touch_saw_release = 1;
+        }
+        g_touch_hw_down = 0;
+    }
 }
 
-uint32_t vita_port_get_touch_tick(void) {
-    return __atomic_load_n(&g_touch_tick, __ATOMIC_ACQUIRE);
+void vita_port_reset_touch(void) {
+    g_touch_hw_down = 0;
+    g_touch_saw_press = 0;
+    if (g_touch_reported_down) {
+        g_touch_saw_release = 1;
+    }
+}
+
+int vita_port_consume_touch(int *x, int *y) {
+    int out_down = 0;
+    int out_x = 0xff;
+    int out_y = 0xff;
+    if (g_touch_reported_down) {
+        if (!g_touch_hw_down || g_touch_saw_release) {
+            out_down = 0;
+            g_touch_reported_down = 0;
+            g_touch_saw_release = 0;
+        } else {
+            out_down = 1;
+            out_x = g_touch_hw_x;
+            out_y = g_touch_hw_y;
+        }
+    } else {
+        if (g_touch_hw_down) {
+            out_down = 1;
+            out_x = g_touch_hw_x;
+            out_y = g_touch_hw_y;
+            g_touch_reported_down = 1;
+            g_touch_saw_press = 0;
+            g_touch_saw_release = 0;
+        } else if (g_touch_saw_press) {
+            out_down = 1;
+            out_x = g_touch_press_x;
+            out_y = g_touch_press_y;
+            g_touch_reported_down = 1;
+            g_touch_saw_press = 0;
+            g_touch_saw_release = 0;
+        } else {
+            out_down = 0;
+            g_touch_saw_release = 0;
+        }
+    }
+    if (x) *x = out_x;
+    if (y) *y = out_y;
+    return out_down;
 }
 
 void vita_port_set_fps(float fps) {
@@ -140,6 +208,80 @@ void vita_port_get_game_state(VitaGameState *out) {
         if (s1 == s2) break;
     }
     *out = tmp;
+}
+
+static volatile uint32_t g_hud_seq = 0;
+static VitaHudRect g_hud_clock_rect = { 0, 0, 0, 0, 0 };
+static VitaHudRect g_hud_wallet_rect = { 0, 0, 0, 0, 0 };
+static volatile uint32_t g_hud_hw_seq = 0;
+static VitaHudRect g_hud_hw_clock_rect = { 0, 0, 0, 0, 0 };
+static VitaHudRect g_hud_hw_wallet_rect = { 0, 0, 0, 0, 0 };
+
+void vita_port_set_hud_rects(const VitaHudRect *clock_r, const VitaHudRect *wallet_r) {
+    uint32_t seq = __atomic_load_n(&g_hud_seq, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_hud_seq, seq + 1u, __ATOMIC_RELEASE);
+    if (clock_r) g_hud_clock_rect = *clock_r;
+    else memset(&g_hud_clock_rect, 0, sizeof(g_hud_clock_rect));
+    if (wallet_r) g_hud_wallet_rect = *wallet_r;
+    else memset(&g_hud_wallet_rect, 0, sizeof(g_hud_wallet_rect));
+    __atomic_store_n(&g_hud_seq, seq + 2u, __ATOMIC_RELEASE);
+}
+
+void vita_port_get_hud_rects(VitaHudRect *clock_r, VitaHudRect *wallet_r) {
+    VitaHudRect tc, tw;
+    for (;;) {
+        uint32_t s1 = __atomic_load_n(&g_hud_seq, __ATOMIC_ACQUIRE);
+        if (s1 & 1u) continue;
+        tc = g_hud_clock_rect;
+        tw = g_hud_wallet_rect;
+        uint32_t s2 = __atomic_load_n(&g_hud_seq, __ATOMIC_ACQUIRE);
+        if (s1 == s2) break;
+    }
+    if (clock_r) *clock_r = tc;
+    if (wallet_r) *wallet_r = tw;
+}
+
+void vita_port_commit_hud_rects(void) {
+    VitaHudRect tc, tw;
+    vita_port_get_hud_rects(&tc, &tw);
+    uint32_t seq = __atomic_load_n(&g_hud_hw_seq, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_hud_hw_seq, seq + 1u, __ATOMIC_RELEASE);
+    g_hud_hw_clock_rect = tc;
+    g_hud_hw_wallet_rect = tw;
+    __atomic_store_n(&g_hud_hw_seq, seq + 2u, __ATOMIC_RELEASE);
+}
+
+void vita_port_clear_hud_rects(void) {
+    vita_port_set_hud_rects(NULL, NULL);
+    uint32_t seq = __atomic_load_n(&g_hud_hw_seq, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_hud_hw_seq, seq + 1u, __ATOMIC_RELEASE);
+    memset(&g_hud_hw_clock_rect, 0, sizeof(g_hud_hw_clock_rect));
+    memset(&g_hud_hw_wallet_rect, 0, sizeof(g_hud_hw_wallet_rect));
+    __atomic_store_n(&g_hud_hw_seq, seq + 2u, __ATOMIC_RELEASE);
+}
+
+void vita_port_get_hw_hud_rects(VitaHudRect *clock_r, VitaHudRect *wallet_r) {
+    VitaHudRect tc, tw;
+    for (;;) {
+        uint32_t s1 = __atomic_load_n(&g_hud_hw_seq, __ATOMIC_ACQUIRE);
+        if (s1 & 1u) continue;
+        tc = g_hud_hw_clock_rect;
+        tw = g_hud_hw_wallet_rect;
+        uint32_t s2 = __atomic_load_n(&g_hud_hw_seq, __ATOMIC_ACQUIRE);
+        if (s1 == s2) break;
+    }
+    if (clock_r) *clock_r = tc;
+    if (wallet_r) *wallet_r = tw;
+}
+
+static volatile int g_iris_progress = -1;
+
+void vita_port_set_iris_progress(int progress) {
+    __atomic_store_n(&g_iris_progress, progress, __ATOMIC_RELAXED);
+}
+
+int vita_port_get_iris_progress(void) {
+    return __atomic_load_n(&g_iris_progress, __ATOMIC_RELAXED);
 }
 
 #endif

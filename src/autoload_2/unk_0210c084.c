@@ -449,7 +449,15 @@ BOOL NNS_SndArcPlayerSetup(void *heap)
     for (i = 0; i < 32; i++) {
         info = NNS_SndArcGetPlayerInfo(i);
         if (info != 0) {
+#ifdef __vita__
+            u32 cnt = info->count;
+            if (i == 1 && info->heapSize == 0 && cnt == 1) {
+                cnt = 2;
+            }
+            NNS_SndPlayerSetPlayableSeqCount(i, cnt);
+#else
             NNS_SndPlayerSetPlayableSeqCount(i, info->count);
+#endif
             NNS_SndPlayerSetAllocatableChannel(i, info->bankNo);
             if (info->heapSize != 0 && heap != 0) {
                 for (j = 0; j < info->count; j++) {
@@ -628,11 +636,11 @@ u32 StartSeqArc(void *handle, s32 player, s32 bank, s32 prio, SeqRec *rec, u8 *d
     seq = NNSi_SndPlayerAllocSeqPlayer(handle, player, prio);
     if (seq == 0) {
 #ifdef __vita__
-        if (sVitaAllocErrCount < 3) {
+        if (sVitaAllocErrCount < 8) {
             sVitaAllocErrCount++;
             char msg[128];
-            snprintf(msg, sizeof(msg), "[snd] StartSeqArc(%u,%u) AllocSeqPlayer(p=%d) FAILED",
-                     (unsigned)arcNo, (unsigned)idx, (int)player);
+            snprintf(msg, sizeof(msg), "[snd] StartSeqArc(%u,%u) AllocSeqPlayer(p=%d prio=%d) FAILED",
+                     (unsigned)arcNo, (unsigned)idx, (int)player, (int)prio);
             host_boot_log(msg);
         }
 #endif
@@ -643,7 +651,7 @@ u32 StartSeqArc(void *handle, s32 player, s32 bank, s32 prio, SeqRec *rec, u8 *d
     {
         u32 r = NNSi_SndArcLoadBank(bank, 6, heap, 0, &bankData);
         if (r != 0) {
-            if (sVitaSndErrCount < 12) {
+            if (sVitaSndErrCount < 24) {
                 sVitaSndErrCount++;
                 char msg[128];
                 snprintf(msg, sizeof(msg), "[snd] StartSeqArc(%u,%u) LoadBank(p=%d b=%d heap=%p) err=%u",

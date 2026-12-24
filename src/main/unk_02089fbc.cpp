@@ -13,6 +13,9 @@
 #include "talk/MsgString3.h"
 #include "ui/HudWallet.h"
 #include "ui/HudController.h"
+#ifdef __vita__
+#include "../../modern/host/vita_port.h"
+#endif
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Classes of the unit (declarations of the classes whose vtable another unit owns come first)
@@ -179,6 +182,54 @@ HudClock::~HudClock() {
     release();
 }
 
+#ifdef __vita__
+static VitaHudRect sVitaClockRect;
+static VitaHudRect sVitaWalletRect;
+
+static void vita_oam_cell_bounds(const GXOamAttr *e, s32 dx, s32 dy, VitaHudRect *out) {
+    static const u8 kObjW[3][4] = { { 8, 16, 32, 64 }, { 16, 32, 32, 64 }, { 8, 8, 16, 32 } };
+    static const u8 kObjH[3][4] = { { 8, 16, 32, 64 }, { 8, 8, 16, 32 }, { 16, 32, 32, 64 } };
+    if (!e || !out) return;
+    s32 minX = 9999, minY = 9999, maxX = -9999, maxY = -9999;
+    int found = 0;
+    for (int i = 0; i < 64; i++, e++) {
+        u32 a01 = e->attr01;
+        u32 shape = (a01 >> 14) & 3u;
+        u32 size = (a01 >> 30) & 3u;
+        if (shape < 3u && !(!(a01 & 0x100u) && (a01 & 0x200u))) {
+            s32 x = (s32)((a01 << 7) >> 23);
+            if (x >= 0x100) x -= 0x200;
+            s32 y = *(const s8 *)e;
+            s32 w = kObjW[shape][size];
+            s32 h = kObjH[shape][size];
+            s32 x0 = dx + x, y0 = dy + y;
+            s32 x1 = x0 + w, y1 = y0 + h;
+            if (x0 < 256 && x1 > 0 && y0 < 192 && y1 > 0) {
+                if (x0 < minX) minX = x0;
+                if (y0 < minY) minY = y0;
+                if (x1 > maxX) maxX = x1;
+                if (y1 > maxY) maxY = y1;
+                found = 1;
+            }
+        }
+        if (e->_3 == 0xffff) break;
+    }
+    if (found) {
+        if (minX < 0) minX = 0;
+        if (minY < 0) minY = 0;
+        if (maxX > 256) maxX = 256;
+        if (maxY > 192) maxY = 192;
+        if (minX < maxX && minY < maxY) {
+            out->active = 1;
+            out->x0 = (uint16_t)minX;
+            out->y0 = (uint16_t)minY;
+            out->x1 = (uint16_t)maxX;
+            out->y1 = (uint16_t)maxY;
+        }
+    }
+}
+#endif
+
 void HudClock::draw() {
     if (state != 0) {
         GXOamAttr *a = anim.getCell();  // (SpriteAnimFrame::cell: an OAM cell)
@@ -191,6 +242,9 @@ void HudClock::draw() {
             s32 by = g + t;
             s32 f = weekday == 0 ? 0xf : 9;
             Oam_DrawCell(0, a, bx + x, by + y, f, -1, 0x1000, 0x1000, 0, -1, 0, 0);
+#ifdef __vita__
+            vita_oam_cell_bounds(a, bx + x, by + y, &sVitaClockRect);
+#endif
         }
     }
 }
@@ -1666,6 +1720,11 @@ void HudWallet::draw() {
             s32 y = b;
             y += baseY + (c + e);
             Oam_DrawCell(0, h, x, y, -1, -1, 0x1000, 0x1000, 0, -1, 0, 0);
+#ifdef __vita__
+            if (baseY == 0) {
+                vita_oam_cell_bounds(h, x, y, &sVitaWalletRect);
+            }
+#endif
         }
     }
 }
@@ -1940,6 +1999,9 @@ void HudController::init() {
 }
 
 void HudController::exit() {
+#ifdef __vita__
+    vita_port_clear_hud_rects();
+#endif
     wallet.release();
     ((HudCameraButton *)(&cameraButton))->release();
     countdown.release();
@@ -1960,10 +2022,17 @@ void HudController::update() {
 }
 
 void HudController::draw() {
+#ifdef __vita__
+    sVitaClockRect.active = 0;
+    sVitaWalletRect.active = 0;
+#endif
     clock.callDraw();
     countdown.callDraw();
     ((HudCameraButton *)(&cameraButton))->callDraw();
     wallet.callDraw();
+#ifdef __vita__
+    vita_port_set_hud_rects(&sVitaClockRect, &sVitaWalletRect);
+#endif
 }
 
 void HudController::enterOff() {

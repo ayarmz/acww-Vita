@@ -61,7 +61,11 @@ void PocketMenu::actionUseCarpet() {
     } else {
         PocketMenu_ClearSlotItem(this, k);
     }
+#ifdef __vita__
+    requestTab(7);
+#else
     PocketMenu_ReturnToIdle(this);
+#endif
     }
 }
 
@@ -87,7 +91,11 @@ void PocketMenu::actionUseWallpaper() {
     } else {
         PocketMenu_ClearSlotItem(this, k);
     }
+#ifdef __vita__
+    requestTab(7);
+#else
     PocketMenu_ReturnToIdle(this);
+#endif
     }
 }
 

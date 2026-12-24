@@ -600,10 +600,14 @@ void MenuProc::setTransitionState(u8 v) { transitionState = v; }
 BOOL MenuProc::checkSwitchToButtons(s32 a) {
     if ((gPad[1] & 0xfff) != 0) {
         MenuCtrl_SetButtons();
+#ifndef __vita__
         Snd_PlaySe(0x866);
         if (a != 0) {
             Snd_PlaySe(0x3b);
         }
+#else
+        (void)a;
+#endif
         return TRUE;
     }
     return FALSE;
@@ -612,7 +616,9 @@ BOOL MenuProc::checkSwitchToButtons(s32 a) {
 BOOL MenuProc::checkSwitchToTouch() {
     if (Unk_ov002_022009d4_Both()) {
         MenuCtrl_SetTouch();
+#ifndef __vita__
         Snd_PlaySe(0x866);
+#endif
         return TRUE;
     }
     return FALSE;

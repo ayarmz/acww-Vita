@@ -8,6 +8,7 @@
 #include <stdio.h>
 #ifdef __vita__
 #include <psp2/kernel/threadmgr.h>
+#include "../vita_port.h"
 #endif
 #ifdef __ARM_NEON
 #include <arm_neon.h>
@@ -22,6 +23,8 @@ static u16 sPowCnt;       // POWCNT1
 static u8 sVramCnt[9];    // VRAMCNT_A-I
 #ifdef __vita__
 static u32 sScreen[3][2][SCREEN_W * SCREEN_H];
+static VitaHudRect sScreenHud[3][2][2];   // [buf][screen][0=clock, 1=wallet]
+static VitaHudRect sVita2dPendingHud[2];
 static int sScreenFront[2] = {0, 0}, sScreenBack[2] = {1, 1};
 static u32 sScreenGen[2] = {1, 1};
 static u32 sRegGen[2];
@@ -93,6 +96,8 @@ void gpu2d_reset(void) {
     memset(sVramCnt, 0, sizeof sVramCnt);
     memset(sScreen, 0, sizeof sScreen);
 #ifdef __vita__
+    memset(sScreenHud, 0, sizeof sScreenHud);
+    memset(sVita2dPendingHud, 0, sizeof sVita2dPendingHud);
     sScreenFront[0] = sScreenFront[1] = 0;
     sScreenBack[0] = sScreenBack[1] = 1;
     sScreenGen[0] = sScreenGen[1] = 1;
@@ -805,7 +810,15 @@ static inline void convert_line_6to8(u32 *dst, const u32 *src) {
         g = (g << 2) | (g >> 4);
         b = (b << 2) | (b >> 4);
 #ifdef ACWW_VITAGL_RENDER
-        dst[x] = (c & 0xff000000u) | (r << 16) | (g << 8) | b;
+        u32 a = c >> 24;
+        if (a == 0xffu) dst[x] = 0xff000000u | (r << 16) | (g << 8) | b;
+        else if (a == 0u) dst[x] = 0u;
+        else {
+            r = (r * a + 128u) >> 8;
+            g = (g * a + 128u) >> 8;
+            b = (b * a + 128u) >> 8;
+            dst[x] = (a << 24) | (r << 16) | (g << 8) | b;
+        }
 #else
         dst[x] = 0xff000000u | (r << 16) | (g << 8) | b;
 #endif
@@ -827,6 +840,7 @@ static Engine sVita2dSnap[2];
 static u8 sVita2dPltt[0x800];
 static u8 sVita2dOam[0x800];
 static u16 sVita2dPowCnt;
+static u16 sVita2dBankMask = 0;
 static int sVita2dSkipEng[2];
 static int sVita2dEndIdx = SCREEN_H * 2;
 static ObjLine sVita2dObjCache[2][SCREEN_H];
@@ -961,17 +975,28 @@ static void vita2d_finish_swap(void) {
             window_vertical_regs(e->winActive, r, line);
         }
         if (sVita2dObjDirty[n] || !e->haveNextLine0) {
-            gpu2d_render_obj_line(e, 0, &e->objNextLine0);
+            gpu2d_render_obj_line(&sVita2dSnap[n], 0, &e->objNextLine0);
             e->haveNextLine0 = 1;
         }
         sVita2dObjCacheValid[n] = !sHBlankRegs[n];
         int screen = (sVita2dPowCnt & 0x8000) ? n : 1 - n;
+        if (n == 0) {
+            sScreenHud[sScreenBack[screen]][screen][0] = sVita2dPendingHud[0];
+            sScreenHud[sScreenBack[screen]][screen][1] = sVita2dPendingHud[1];
+        } else {
+            memset(sScreenHud[sScreenBack[screen]][screen], 0, sizeof sScreenHud[0][0]);
+        }
         sScreenFront[screen] = sScreenBack[screen];
         sScreenBack[screen] = (sScreenBack[screen] + 1) % 3;
         sScreenGen[screen]++;
     }
     sFrame++;
+    sVita2dBankMask = 0;
     sVita2dInFlight = 0;
+}
+
+uint16_t gpu2d_vita_inflight_bank_mask(void) {
+    return sVita2dInFlight ? sVita2dBankMask : 0u;
 }
 
 void gpu2d_vita_wait(void) {
@@ -1053,7 +1078,11 @@ static void vita2d_mt_init(void) {
 
 void gpu2d_render_frame(const Gpu2dFrameInput *in) {
 #ifdef __vita__
-    gpu2d_vita_wait();
+    if (sVita2dInFlight && sPowCnt != sVita2dPowCnt) {
+        gpu2d_vita_wait_sync();
+    } else {
+        gpu2d_vita_wait();
+    }
     if (sVita2dInFlight) {
         if (in->hblank && host_hblank_active()) {
             for (int line = 0; line < SCREEN_H; line++)
@@ -1095,7 +1124,7 @@ void gpu2d_render_frame(const Gpu2dFrameInput *in) {
     if (sVita2dNumW > 0 && !sGpu && !sDefer3d && !sDiagnostics) {
         const int skipTop = g_vita_skip_top2d;
         const int screenOf[2] = { (sPowCnt & 0x8000) ? 0 : 1, (sPowCnt & 0x8000) ? 1 : 0 };
-        const int forceSkip[2] = { (screenOf[0] == 0 && skipTop), (screenOf[1] == 0 && skipTop) };
+        const int forceSkip[2] = { 0, (screenOf[1] == 0 && skipTop) };
         u8 initRegs[2][REG_SIZE];
         s32 initRef[2][4];
         u32 regGenStart[2] = { sRegGen[0], sRegGen[1] };
@@ -1279,6 +1308,9 @@ void gpu2d_render_frame(const Gpu2dFrameInput *in) {
         // into sScreen[sScreenBack] so Core 0 immediately runs gpu3d_run_frame + gpu3d_vitagl_draw in parallel!
         memcpy(sVita2dPltt, hadHBlank ? sPalettes[0] : in->palette, 0x800);
         memcpy(sVita2dOam, in->oam, 0x800);
+        if (!sVita2dSkipEng[0]) {
+            vita_port_get_hw_hud_rects(&sVita2dPendingHud[0], &sVita2dPendingHud[1]);
+        }
         sVita2dAsyncIn = *in;
         sVita2dAsyncIn.palette = sVita2dPltt;
         sVita2dAsyncIn.oam = sVita2dOam;
@@ -1295,6 +1327,17 @@ void gpu2d_render_frame(const Gpu2dFrameInput *in) {
             sVita2dSnap[n].oam = sVita2dOam + 0x400 * n;
         }
         sVita2dPowCnt = sPowCnt;
+        {
+            u16 mask = 0;
+            if (!sVita2dSkipEng[0]) {
+                mask |= sEngineBankMask[0];
+                if (((reg32(&sEngine[0], REG_DISPCNT) >> 16) & 3) == 2) {
+                    mask |= (u16)(1u << ((reg32(&sEngine[0], REG_DISPCNT) >> 18) & 3));
+                }
+            }
+            if (!sVita2dSkipEng[1]) mask |= sEngineBankMask[1];
+            sVita2dBankMask = mask;
+        }
         sVita2dNext = sVita2dSkipEng[0] ? (SCREEN_H / VITA2D_CHUNK) : 0;
         sVita2dEndIdx = sVita2dSkipEng[1] ? SCREEN_H : (SCREEN_H * 2);
         __atomic_store_n(&sVita2dDoneCount, 0, __ATOMIC_RELEASE);
@@ -1359,6 +1402,12 @@ void gpu2d_render_frame(const Gpu2dFrameInput *in) {
         }
 #ifdef __vita__
         u32 *s = sScreen[sScreenFront[screen]][screen];
+        if (n == 0) {
+            vita_port_get_hw_hud_rects(&sScreenHud[sScreenFront[screen]][screen][0],
+                                       &sScreenHud[sScreenFront[screen]][screen][1]);
+        } else {
+            memset(sScreenHud[sScreenFront[screen]][screen], 0, sizeof sScreenHud[0][0]);
+        }
 #else
         u32 *s = sScreen[screen];
 #endif
@@ -1367,7 +1416,15 @@ void gpu2d_render_frame(const Gpu2dFrameInput *in) {
             u32 c = src[i], r = c & 0x3f, g = c >> 8 & 0x3f, b = c >> 16 & 0x3f;
             r = r << 2 | r >> 4; g = g << 2 | g >> 4; b = b << 2 | b >> 4;
 #ifdef ACWW_VITAGL_RENDER
-            s[i] = (c & 0xff000000u) | r << 16 | g << 8 | b;
+            u32 a = c >> 24;
+            if (a == 0xffu) s[i] = 0xff000000u | r << 16 | g << 8 | b;
+            else if (a == 0u) s[i] = 0u;
+            else {
+                r = (r * a + 128u) >> 8;
+                g = (g * a + 128u) >> 8;
+                b = (b * a + 128u) >> 8;
+                s[i] = (a << 24) | r << 16 | g << 8 | b;
+            }
 #else
             s[i] = 0xff000000u | r << 16 | g << 8 | b;
 #endif
@@ -1379,6 +1436,12 @@ void gpu2d_render_frame(const Gpu2dFrameInput *in) {
 #ifdef __vita__
 const uint32_t *gpu2d_screen(int screen) { return sScreen[sScreenFront[screen & 1]][screen & 1]; }
 uint32_t gpu2d_screen_gen(int screen) { return sScreenGen[screen & 1]; }
+void gpu2d_screen_hud_rects(int screen, VitaHudRect *clock_r, VitaHudRect *wallet_r) {
+    int s = screen & 1;
+    int f = sScreenFront[s];
+    if (clock_r) *clock_r = sScreenHud[f][s][0];
+    if (wallet_r) *wallet_r = sScreenHud[f][s][1];
+}
 #else
 const uint32_t *gpu2d_screen(int screen) { return sScreen[screen & 1]; }
 #endif

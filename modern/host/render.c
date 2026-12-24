@@ -599,11 +599,13 @@ extern uint64_t g_vita_perf_geom_frm_ns;
         g_vita_perf_waitgl_ns += (host_plat_time_ns() - _tgl0);
 #endif
         extern void gpu2d_vita_wait(void);
+        extern uint16_t gpu2d_vita_inflight_bank_mask(void);
+        extern void host_vram_flush_masked(u16 skip_bank_mask);
         uint64_t _tw0 = host_plat_time_ns();
         gpu2d_vita_wait();
         uint64_t _tv0 = host_plat_time_ns();
         g_vita_perf_wait2d_ns += (_tv0 - _tw0);
-        host_vram_flush();
+        host_vram_flush_masked(gpu2d_vita_inflight_bank_mask());
         g_vita_perf_vram_ns += (host_plat_time_ns() - _tv0);
     }
 #else

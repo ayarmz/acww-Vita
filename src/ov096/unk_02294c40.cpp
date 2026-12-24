@@ -333,6 +333,19 @@ BOOL PocketMenu::handleTabSwitch() {
         return FALSE;
     }
     s32 t = -1;
+#ifdef __vita__
+    t = MenuTabBar_HitTestTouch();
+    if (t == -1) {
+        u16 v = gPad[1];
+        if (v & 0x800) {
+            t = 7;
+        } else if (v & 0x400) {
+            t = 5;
+        } else if (v & 4) {
+            t = 4;
+        }
+    }
+#else
     if (MenuCtrl_IsTouch()) {
         t = MenuTabBar_HitTestTouch();
     } else {
@@ -345,6 +358,7 @@ BOOL PocketMenu::handleTabSwitch() {
             t = 4;
         }
     }
+#endif
     return requestTab(t);
 }
 
@@ -666,7 +680,17 @@ void PocketMenu::mainAct04() {
         if (MenuCtrl_IsForceCloseDue()) {
             cancelOptions();
         } else if (checkSwitchToButtons(1)) {
+#ifdef __vita__
+            cursorToPopupDefault();
+            setMainState(0xd);
+            if (s_vita_mode_depth == 0) {
+                s_vita_mode_depth = 1;
+                mainAct0D();
+                s_vita_mode_depth = 0;
+            }
+#else
             cancelOptions();
+#endif
         } else if (Unk_ov096_02299778_Both()) {
             s32 t = PocketMenu_Popup(this)->hitTestRowOrLast(gTouchCurX, gTouchCurY);
             if (t >= 0) {
@@ -801,6 +825,13 @@ void PocketMenu::mainAct07() {
         closeLetterViewAndMenu();
     } else if (checkSwitchToButtons(1)) {
         setMainState(0x17);
+#ifdef __vita__
+        if (s_vita_mode_depth == 0) {
+            s_vita_mode_depth = 1;
+            mainAct17();
+            s_vita_mode_depth = 0;
+        }
+#endif
     } else if (m_2b14.isTouched()) {
         closeLetterView();
     }
@@ -811,6 +842,13 @@ void PocketMenu::mainAct08() {
         closeAddresseeList();
     } else if (checkSwitchToButtons(1)) {
         PocketMenu_EnterAddresseeButtons(this);
+#ifdef __vita__
+        if (s_vita_mode_depth == 0) {
+            s_vita_mode_depth = 1;
+            mainAct19();
+            s_vita_mode_depth = 0;
+        }
+#endif
     } else if (Unk_ov096_02299778_Both()) {
         s32 t = PocketMenu_Popup(this)->hitTestRow(gTouchCurX, gTouchCurY);
         if (t >= 0) {
@@ -998,7 +1036,17 @@ void PocketMenu::mainAct0D() {
     if (MenuCtrl_IsForceCloseDue()) {
         cancelOptions();
     } else if (checkSwitchToTouch()) {
+#ifdef __vita__
+        hideCursor();
+        setMainState(4);
+        if (s_vita_mode_depth == 0) {
+            s_vita_mode_depth = 1;
+            mainAct04();
+            s_vita_mode_depth = 0;
+        }
+#else
         cancelOptions();
+#endif
     } else {
         s32 t = takeRepeatedKeys();
         u8 f = testFlags(0x40000);
@@ -1070,19 +1118,32 @@ void PocketMenu::mainAct14() {
         u32 a = placeTarget;
         u32 b = cursorTarget;
         if (b == a) {
-            placeHandAt(a);
+            s32 placed = placeHandAt(a);
             if (testFlags(0x2000)) {
                 setHandItem(auxItem, 0);
                 PocketMenu_FlyHandTo(this, swapTarget, 4);
                 clearFlags(0x2000);
             }
+            if (mainState == 0x14) {
+#ifdef __vita__
+                if (placed && ((u8)(a + 0xde) <= 1 || a == 0x21)) {
+                    requestTab(7);
+                    return;
+                }
+#else
+                (void)placed;
+#endif
+                updateLabelBalloon();
+                setMainState(0xa);
+                Inventory_PlayPutDownSe();
+            }
         } else {
             PocketMenu_FlyHandTo(this, a, 4);
-        }
-        if (mainState == 0x14) {
-            updateLabelBalloon();
-            setMainState(0xa);
-            Inventory_PlayPutDownSe();
+            if (mainState == 0x14) {
+                updateLabelBalloon();
+                setMainState(0xa);
+                Inventory_PlayPutDownSe();
+            }
         }
     } else {
         syncHandFromCursor();
@@ -1129,6 +1190,13 @@ void PocketMenu::mainAct17() {
         if (checkSwitchToTouch()) {
             hideCursor();
             setMainState(7);
+#ifdef __vita__
+            if (s_vita_mode_depth == 0) {
+                s_vita_mode_depth = 1;
+                mainAct07();
+                s_vita_mode_depth = 0;
+            }
+#endif
         } else {
             u32 k = gPad[1];
             if ((k & 1) || (k & 2)) {
@@ -1150,6 +1218,13 @@ void PocketMenu::mainAct19() {
         closeAddresseeList();
     } else if (checkSwitchToTouch()) {
         PocketMenu_EnterAddresseeTouch(this);
+#ifdef __vita__
+        if (s_vita_mode_depth == 0) {
+            s_vita_mode_depth = 1;
+            mainAct08();
+            s_vita_mode_depth = 0;
+        }
+#endif
     } else {
         s32 t = takeRepeatedKeys();
         if (PopupChoice_MoveCursor(PocketMenu_Popup(this), t, &popupRow, 0)) {
@@ -1198,7 +1273,17 @@ void PocketMenu::mainAct1C()
         clearFlags(0x2000);
     } else {
         Inventory_PlayPutDownSe();
+#ifdef __vita__
+        if (testFlags(0x8000)) {
+            clearFlags(0x8000);
+            InventoryBg_StopBlink(&m_de0);
+            requestTab(7);
+        } else {
+            PocketMenu_ReturnToIdle(this);
+        }
+#else
         PocketMenu_ReturnToIdle(this);
+#endif
     }
 }
 
@@ -1373,7 +1458,11 @@ void PocketMenu::mainAct2B()
 void PocketMenu::mainAct2F()
 {
     if (PlayerActor_IsInAct05()) {
+#ifdef __vita__
+        requestTab(7);
+#else
         PocketMenu_ReturnToIdle(this);
+#endif
     }
 }
 
@@ -2949,7 +3038,11 @@ void PocketMenu::actionDropItem() {
             } else {
                 s32 x = PocketMenu_TargetToGridIndex(this, t);
                 Shared_InventoryItemGrid_ClearSlot(&m_358, x);
+#ifdef __vita__
+                requestTab(7);
+#else
                 PocketMenu_ReturnToIdle(this);
+#endif
             }
         }
     }

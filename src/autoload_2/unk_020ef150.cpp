@@ -15,10 +15,19 @@
 #include <stdio.h>
 extern "C" {
 void host_boot_log(const char *msg);
+int Port_LangEur(void);
 extern u8 gVitaVoiceReady;
 extern u16 gVitaVoiceArc[3];
 extern u16 gVitaVoiceBase[3];
 extern u16 gVitaVoiceLen[3];
+extern u16 gVitaKeySeArc;
+extern u16 gVitaKeySeBase;
+extern u16 gVitaKeySeModeOff;
+extern u16 gVitaBankOutdoor;
+extern u16 gVitaBankHouse;
+extern u16 gVitaBankEvent;
+extern u16 gVitaExtraOutdoorBanks[4];
+extern u16 gVitaExtraHouseBanks[4];
 }
 #endif
 
@@ -181,13 +190,40 @@ extern "C" void SndMgr_PlayVoice(SndMgr *self, s32 a, u8 x, s32 y) {
 
 extern "C" void SndMgr_LoadBank(SndMgr *self, u32 bankNo) {
 #ifdef __vita__
+    const u16 *extras = 0;
+    if (Port_LangEur()) {
+        if (bankNo == 143u) {
+            bankNo = gVitaBankOutdoor;
+            extras = gVitaExtraOutdoorBanks;
+        } else if (bankNo == 144u) {
+            bankNo = gVitaBankHouse;
+            extras = gVitaExtraHouseBanks;
+        } else if (bankNo == 178u) {
+            bankNo = gVitaBankEvent;
+        }
+    }
     if (!NNS_SndArcLoadBank(bankNo, Snd_GetHeap())) {
         static int s_bank_err = 0;
-        if (s_bank_err < 8) {
+        if (s_bank_err < 12) {
             s_bank_err++;
             char msg[96];
             snprintf(msg, sizeof(msg), "[snd] LoadBank(%u) FAILED", (unsigned)bankNo);
             host_boot_log(msg);
+        }
+    }
+    if (extras) {
+        for (int i = 0; i < 4; i++) {
+            if (extras[i] != 0xffffu) {
+                if (!NNS_SndArcLoadBank(extras[i], Snd_GetHeap())) {
+                    static int s_ebank_err = 0;
+                    if (s_ebank_err < 8) {
+                        s_ebank_err++;
+                        char msg[96];
+                        snprintf(msg, sizeof(msg), "[snd] LoadExtraBank(%u) FAILED", (unsigned)extras[i]);
+                        host_boot_log(msg);
+                    }
+                }
+            }
         }
     }
 #else
@@ -678,6 +714,16 @@ extern "C" void SndMgr_PlayKeySe(SndMgr *self, u32 id) {
         Snd_StartSeqArcDefault(44, 0);
         return;
     }
+#ifdef __vita__
+    if (Port_LangEur()) {
+        u16 idx = t;
+        if (self->keySeMode == 1) {
+            idx = (u16)(idx + gVitaKeySeModeOff);
+        }
+        Snd_StartSeqArcDefault((u16)(gVitaKeySeBase + idx), gVitaKeySeArc);
+        return;
+    }
+#endif
     u8 m = self->keySeMode;
     if (m == 0) {
     } else if (m == 1) {

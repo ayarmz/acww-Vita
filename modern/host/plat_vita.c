@@ -14,6 +14,7 @@
 #include <psp2/rtc.h>
 
 #include "plat.h"
+#include "vita_config.h"
 
 // Vita main thread & heap/stack configuration
 const char sceUserMainThreadName[] = "acww_main";
@@ -76,10 +77,93 @@ static int vita_day_of_week(int y, int m, int d) {
     return (y + y / 4 - y / 100 + y / 400 + t[m - 1] + d) % 7;
 }
 
-int host_plat_localtime(struct tm *out) {
+static int vita_is_leap_year(int year) {
+    return (year % 4 == 0 && (year % 100 != 0 || year % 400 == 0));
+}
+
+int vita_rtc_days_in_month(int year, int month) {
+    static const int kDays[12] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    if (month < 1 || month > 12) return 31;
+    if (month == 2 && vita_is_leap_year(year)) return 29;
+    return kDays[month - 1];
+}
+
+// Howard Hinnant's proleptic Gregorian calendar conversions (exact 64-bit, no time_t/TZ issues).
+static int64_t days_from_civil(int y, int m, int d) {
+    int64_t yy = (int64_t)y - (m <= 2 ? 1 : 0);
+    int64_t era = (yy >= 0 ? yy : yy - 399) / 400;
+    int64_t yoe = yy - era * 400;
+    int64_t doy = (153 * (int64_t)(m + (m > 2 ? -3 : 9)) + 2) / 5 + (int64_t)d - 1;
+    int64_t doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    return era * 146097 + doe - 719468;
+}
+
+static void civil_from_days(int64_t z, int *y, int *m, int *d) {
+    z += 719468;
+    int64_t era = (z >= 0 ? z : z - 146096) / 146097;
+    int64_t doe = z - era * 146097;
+    int64_t yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    int64_t yy = yoe + era * 400;
+    int64_t doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    int64_t mp = (5 * doy + 2) / 153;
+    int64_t dd = doy - (153 * mp + 2) / 5 + 1;
+    int64_t mm = mp + (mp < 10 ? 3 : -9);
+    *y = (int)(yy + (mm <= 2 ? 1 : 0));
+    *m = (int)mm;
+    *d = (int)dd;
+}
+
+int64_t vita_rtc_datetime_to_epoch(const VitaDateTime *dt) {
+    if (!dt) return 0;
+    int64_t days = days_from_civil(dt->year, dt->month, dt->day);
+    return days * 86400LL + (int64_t)dt->hour * 3600LL + (int64_t)dt->minute * 60LL + (int64_t)dt->second;
+}
+
+int vita_rtc_get_system_datetime(VitaDateTime *out) {
     if (!out) return 0;
     SceDateTime dt;
     if (sceRtcGetCurrentClockLocalTime(&dt) < 0) return 0;
+    out->year = dt.year;
+    out->month = dt.month;
+    out->day = dt.day;
+    out->hour = dt.hour;
+    out->minute = dt.minute;
+    out->second = dt.second;
+    out->wday = vita_day_of_week(dt.year, dt.month, dt.day);
+    return 1;
+}
+
+int vita_rtc_get_effective_datetime(int64_t offset_seconds, VitaDateTime *out) {
+    if (!out) return 0;
+    VitaDateTime sys;
+    if (!vita_rtc_get_system_datetime(&sys)) return 0;
+    int64_t sec = vita_rtc_datetime_to_epoch(&sys) + offset_seconds;
+    const int64_t min_sec = days_from_civil(2000, 1, 1) * 86400LL;
+    const int64_t max_sec = days_from_civil(2099, 12, 31) * 86400LL + 86399LL;
+    if (sec < min_sec) sec = min_sec;
+    if (sec > max_sec) sec = max_sec;
+    int64_t days = sec / 86400LL;
+    int64_t rem = sec % 86400LL;
+    if (rem < 0) {
+        rem += 86400LL;
+        days -= 1;
+    }
+    int y, m, d;
+    civil_from_days(days, &y, &m, &d);
+    out->year = y;
+    out->month = m;
+    out->day = d;
+    out->hour = (int)(rem / 3600LL);
+    out->minute = (int)((rem % 3600LL) / 60LL);
+    out->second = (int)(rem % 60LL);
+    out->wday = (int)(((days + 4) % 7 + 7) % 7);
+    return 1;
+}
+
+int host_plat_localtime(struct tm *out) {
+    if (!out) return 0;
+    VitaDateTime dt;
+    if (!vita_rtc_get_effective_datetime(vita_config_get_boot_rtc_offset(), &dt)) return 0;
     memset(out, 0, sizeof(*out));
     out->tm_sec = dt.second;
     out->tm_min = dt.minute;
@@ -87,7 +171,7 @@ int host_plat_localtime(struct tm *out) {
     out->tm_mday = dt.day;
     out->tm_mon = dt.month - 1;
     out->tm_year = dt.year - 1900;
-    out->tm_wday = vita_day_of_week(dt.year, dt.month, dt.day);
+    out->tm_wday = dt.wday;
     out->tm_isdst = -1;
     return 1;
 }

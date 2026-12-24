@@ -21,6 +21,10 @@
 #include "proto/ov134/unk_ov134_02291f60.h"
 #include "proto/ov137/unk_02295380.h"
 
+#ifdef __vita__
+extern "C" int Port_LangEur(void);
+#endif
+
 extern "C" {
 extern const u8 sBirthdayCursorRightTable[4];
 extern const u8 sBirthdayCursorLeftTable[4];
@@ -459,7 +463,15 @@ void BirthdayMenu::updateCursorPress() {
             if (s == 2) {
                 confirm();
             } else {
+#ifdef __vita__
+                if (Port_LangEur()) {
+                    openFieldList(s == 0 ? 2 : 1);
+                } else {
+                    openFieldList(s + 1);
+                }
+#else
                 openFieldList(s + 1);
+#endif
             }
         }
     }
@@ -495,11 +507,21 @@ void BirthdayMenu::stateListOpening() {
 void BirthdayMenu::stateListClosing() {
     if (Shared_DateTimePicker_UpdateListClose(&picker)) {
         s32 r = DateTimePicker_GetCursorField(&picker);
+#ifdef __vita__
+        if (r == 6) {
+            cursorSlot = 2;
+        } else if (Port_LangEur()) {
+            cursorSlot = (r == 2) ? 0 : 1;
+        } else {
+            cursorSlot = r - 1;
+        }
+#else
         if (r == 6) {
             cursorSlot = 2;
         } else {
             cursorSlot = r - 1;
         }
+#endif
         resumeInput();
     }
 }
@@ -596,6 +618,14 @@ s32 BirthdayMenu::getCursorTargetX() {
     if (cursorSlot == 2) {
         return ((MenuBottomButtonsBody *)&bottomButtons)->getTargetX(6);
     }
+#ifdef __vita__
+    if (Port_LangEur()) {
+        s32 field = (cursorSlot == 0) ? 2 : 1;
+        s32 left = DateTimePicker_GetFieldLeft(&picker, field);
+        s32 w = (field == 2) ? 24 : 32;
+        return left * 8 + w;
+    }
+#endif
     return sBirthdayCursorXTable[cursorSlot];
 }
 

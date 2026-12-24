@@ -454,6 +454,10 @@ BOOL Camera::onDraw() {
 }
 
 BOOL Camera::onDelete() {
+#ifdef __vita__
+    vita_port_set_sky_peek(0);
+    vita_port_update_game_state((uint8_t)Scene_GetCurrent(), 0, 0, 0, 0, 0, 0, 0);
+#endif
     gCamera = 0;
     return TRUE;
 }

@@ -19,6 +19,15 @@
 #include "proto/main/unk_0206e54c.h"
 #include "proto/ov134/unk_ov134_02291f60.h"
 
+#ifdef __vita__
+extern "C" int Port_LangEur(void);
+extern "C" int Port_LangIs24h(void);
+static u32 sPalBirthMonthCol = 0x0f;
+static u32 sPalBirthDayCol = 0x08;
+static u32 sPalDefMonthCol = 0x0e;
+static u32 sPalDefDayCol = 0x09;
+#endif
+
 
 
 
@@ -190,6 +199,73 @@ extern "C" void DateTimePicker_LoadBgGraphics(DateTimePicker *s) {
     Gfx2d_LoadPaletteFile(sBgPaletteFiles[s->mode], h, s->mainLayer, 1, 1, 2);
     Gfx2d_LoadScreenFile("menu/clock/bga.bsc", h, s->mainLayer);
     File_LoadToBuffer(sFieldScreenFiles[s->mode], s->fieldScreen, 0x800);
+#ifdef __vita__
+    if (Port_LangEur() && s->mode == 2) {
+        s32 monthCol = -1;
+        s32 dayCol = -1;
+        u16 *row0 = s->fieldScreen + 0x0e * 32;
+        u16 *row1 = s->fieldScreen + 0x0f * 32;
+        for (s32 c = 0; c < 32; c++) {
+            u32 t = row0[c] & 0x3ffu;
+            if (t == 0x18eu && monthCol < 0) monthCol = c;
+            if (t == 0x19eu && dayCol < 0) dayCol = c;
+        }
+        if (dayCol >= 0 && monthCol >= 0 && dayCol < monthCol) {
+            sPalBirthDayCol = (u32)dayCol;
+            sPalBirthMonthCol = (u32)monthCol;
+        } else if (monthCol == 0x08 && dayCol == 0x12) {
+            u16 m0[8], m1[8], d0[5], d1[5];
+            u16 blank0 = row0[0x10];
+            u16 blank1 = row1[0x10];
+            for (s32 i = 0; i < 8; i++) { m0[i] = row0[0x08 + i]; m1[i] = row1[0x08 + i]; }
+            for (s32 i = 0; i < 5; i++) { d0[i] = row0[0x12 + i]; d1[i] = row1[0x12 + i]; }
+            for (s32 c = 0x08; c <= 0x16; c++) { row0[c] = blank0; row1[c] = blank1; }
+            for (s32 i = 0; i < 5; i++) { row0[0x08 + i] = d0[i]; row1[0x08 + i] = d1[i]; }
+            for (s32 i = 0; i < 8; i++) { row0[0x0f + i] = m0[i]; row1[0x0f + i] = m1[i]; }
+            sPalBirthDayCol = 0x08;
+            sPalBirthMonthCol = 0x0f;
+        }
+    } else if (Port_LangEur() && (s->mode == 0 || s->mode == 3)) {
+        s32 monthCol = -1;
+        s32 dayCol = -1;
+        u16 *row0 = s->fieldScreen + 0x0d * 32;
+        u16 *row1 = s->fieldScreen + 0x0e * 32;
+        for (s32 c = 0; c < 32; c++) {
+            u32 t = row0[c] & 0x3ffu;
+            if (t == 0x18eu && monthCol < 0) monthCol = c;
+            if (t == 0x19eu && dayCol < 0) dayCol = c;
+        }
+        if (dayCol >= 0 && monthCol >= 0 && dayCol < monthCol) {
+            sPalDefDayCol = (u32)dayCol;
+            sPalDefMonthCol = (u32)monthCol;
+        } else if (monthCol == 0x09 && dayCol == 0x11) {
+            u16 m0[8], m1[8], d0[5], d1[5];
+            for (s32 i = 0; i < 8; i++) { m0[i] = row0[0x09 + i]; m1[i] = row1[0x09 + i]; }
+            for (s32 i = 0; i < 5; i++) { d0[i] = row0[0x11 + i]; d1[i] = row1[0x11 + i]; }
+            for (s32 i = 0; i < 5; i++) { row0[0x09 + i] = d0[i]; row1[0x09 + i] = d1[i]; }
+            for (s32 i = 0; i < 8; i++) { row0[0x0e + i] = m0[i]; row1[0x0e + i] = m1[i]; }
+            sPalDefDayCol = 0x09;
+            sPalDefMonthCol = 0x0e;
+        }
+    } else if (Port_LangEur() && s->mode == 1) {
+        s32 monthCol = -1;
+        s32 dayCol = -1;
+        u16 *row0 = s->fieldScreen + 0x0c * 32;
+        u16 *row1 = s->fieldScreen + 0x0d * 32;
+        for (s32 c = 0; c < 32; c++) {
+            u32 t = row0[c] & 0x3ffu;
+            if (t == 0x18eu && monthCol < 0) monthCol = c;
+            if (t == 0x19eu && dayCol < 0) dayCol = c;
+        }
+        if (monthCol == 0x06 && dayCol == 0x0e) {
+            u16 m0[8], m1[8], d0[5], d1[5];
+            for (s32 i = 0; i < 8; i++) { m0[i] = row0[0x06 + i]; m1[i] = row1[0x06 + i]; }
+            for (s32 i = 0; i < 5; i++) { d0[i] = row0[0x0e + i]; d1[i] = row1[0x0e + i]; }
+            for (s32 i = 0; i < 5; i++) { row0[0x06 + i] = d0[i]; row1[0x06 + i] = d1[i]; }
+            for (s32 i = 0; i < 8; i++) { row0[0x0b + i] = m0[i]; row1[0x0b + i] = m1[i]; }
+        }
+    }
+#endif
     DateTimePicker_ResetFieldPalettes(s);
     File_LoadToBuffer("menu/clock/b_tim_b1_bg.bsc", s->listScreenBase, 0x800);
     File_LoadToBuffer("menu/clock/b_tim_bg_9.bpl", s->listPalette, 0x20);
@@ -324,6 +400,15 @@ extern "C" void DateTimePicker_DrawDay(DateTimePicker *s) {
 }
 
 extern "C" void DateTimePicker_DrawHour(DateTimePicker *s) {
+#ifdef __vita__
+    if (Port_LangIs24h()) {
+        LabelString *p = DateTimePicker_AllocLabel(s);
+        p->createLabel(s->fieldLayer, 0x1ce, 4, 0xf, 0, 0);
+        p->redrawAligned(1, 0);
+        DateTimePicker_AddPaddedNumberText(s, s->fieldLayer, 0x1b6, 6, s->dateTime.dt.hour, 0, 0xf, 0);
+        return;
+    }
+#endif
     u32 r4 = s->dateTime.dt.hour;
     u32 r1 = 0x37;
     if ((s32)r4 >= 0xc) {
@@ -364,6 +449,12 @@ extern "C" void DateTimePicker_DrawPickedValue(DateTimePicker *s) {
         DateTimePicker_AddNamedText(s, 8, 0xcb, r5, "st_day_month", DateTimePicker_GetDayStringId(s, r1), 0xf, 0);
         break;
     case 3:
+#ifdef __vita__
+        if (Port_LangIs24h()) {
+            DateTimePicker_AddPaddedNumberText(s, 8, 0xcb, r5, r1, 0, 0xf, 0);
+            break;
+        }
+#endif
         DateTimePicker_AddNamedTextAt(s, 8, 0xcb, r5, "st_general", r1 + 0x1e, 0xf, 0, 0, 6);
         break;
     case 4:
@@ -432,6 +523,12 @@ extern "C" void DateTimePicker_AddListDayText(DateTimePicker *s, u32 a, u32 b, u
 }
 
 extern "C" void DateTimePicker_AddListHourText(DateTimePicker *s, u32 a, u32 b, u32 c, u32 d, u8 e, u8 f) {
+#ifdef __vita__
+    if (Port_LangIs24h()) {
+        DateTimePicker_AddPaddedNumberText(s, a, b, c, d, 6, e, f);
+        return;
+    }
+#endif
     LabelString *p = DateTimePicker_AllocLabel(s);
     String_LoadByIndex(p, "st_general", d + 0x1e);
     p->createLabel(a, b, c, e, f, 0);
@@ -498,7 +595,14 @@ extern "C" void DateTimePicker_Draw(DateTimePicker *s, s32 a, s32 b) {
                 if (i == 3) continue;
                 if (i == 4) continue;
             }
-            Oam_DrawCell(1, data_ov134_02294e9c[i], r6, r7, i == s->cursorField ? 7 : -1, 2, 0x1000, 0x1000, 0, -1, 0, 0);
+            s32 dx = 0;
+#ifdef __vita__
+            if (Port_LangEur()) {
+                if (i == 1) dx = ((s32)sPalDefMonthCol - 0x09) * 8;
+                else if (i == 2) dx = ((s32)sPalDefDayCol - 0x11) * 8;
+            }
+#endif
+            Oam_DrawCell(1, data_ov134_02294e9c[i], r6 + dx, r7, i == s->cursorField ? 7 : -1, 2, 0x1000, 0x1000, 0, -1, 0, 0);
         }
         Oam_DrawCell(1, data_ov134_02294e9c[5], r6, r7, s->testFlags(8) ? 10 : 9, 2, 0x1000, 0x1000, 0, -1, 0, 0);
         break;
@@ -516,8 +620,15 @@ extern "C" void DateTimePicker_Draw(DateTimePicker *s, s32 a, s32 b) {
             v1 = 6;
             v2 = 6;
         }
+#ifdef __vita__
+        s32 monthDx = Port_LangEur() ? ((s32)sPalBirthMonthCol - 0x08) * 8 : 0;
+        s32 dayDx = Port_LangEur() ? ((s32)sPalBirthDayCol - 0x12) * 8 : 0;
+        Oam_DrawCell(1, data_ov134_02295104, r6 + monthDx, r7, v1, 2, 0x1000, 0x1000, 0, -1, 0, 0);
+        Oam_DrawCell(1, data_ov134_02295034, r6 + dayDx, r7, v2, 2, 0x1000, 0x1000, 0, -1, 0, 0);
+#else
         Oam_DrawCell(1, data_ov134_02295104, r6, r7, v1, 2, 0x1000, 0x1000, 0, -1, 0, 0);
         Oam_DrawCell(1, data_ov134_02295034, r6, r7, v2, 2, 0x1000, 0x1000, 0, -1, 0, 0);
+#endif
         break;
     }
     case 1: {
@@ -850,6 +961,20 @@ extern "C" s32 DateTimePicker_HitTestTimeField(DateTimePicker *self, s32 x, s32 
 
 extern "C" s32 DateTimePicker_GetFieldLeft(DateTimePicker *self, s32 i) {
     u32 m = self->mode;
+#ifdef __vita__
+    if (Port_LangEur()) {
+        if (m == 2) {
+            if (i == 1) return (s32)sPalBirthMonthCol;
+            if (i == 2) return (s32)sPalBirthDayCol;
+        } else if (m == 1) {
+            if (i == 1) return 0x0b;
+            if (i == 2) return 0x06;
+        } else {
+            if (i == 1) return (s32)sPalDefMonthCol;
+            if (i == 2) return (s32)sPalDefDayCol;
+        }
+    }
+#endif
     if (m == 2) return sFieldLeftBirthday[i];
     if (m == 1) return sFieldLeftTime[i];
     return sFieldLeftDefault[i];
@@ -962,6 +1087,18 @@ extern "C" void DateTimePicker_AdvanceCursorField(DateTimePicker *self) {
     switch (self->mode) {
     case 0:
     case 1:
+#ifdef __vita__
+        if (self->mode == 0 && Port_LangEur()) {
+            switch (self->cursorField) {
+            case 2: DateTimePicker_SetCursorField(self, 1); break;
+            case 1: DateTimePicker_SetCursorField(self, 0); break;
+            case 0: DateTimePicker_SetCursorField(self, 3); break;
+            case 3: DateTimePicker_SetCursorField(self, 4); break;
+            default: DateTimePicker_SetCursorField(self, 6); break;
+            }
+            break;
+        }
+#endif
         if (self->cursorField < 4) {
             DateTimePicker_SetCursorField(self, self->cursorField + 1);
         } else {
@@ -970,6 +1107,24 @@ extern "C" void DateTimePicker_AdvanceCursorField(DateTimePicker *self) {
         break;
     case 2:
     case 3:
+#ifdef __vita__
+        if (self->mode == 2 && Port_LangEur()) {
+            if (self->cursorField == 2) {
+                DateTimePicker_SetCursorField(self, 1);
+            } else {
+                DateTimePicker_SetCursorField(self, 6);
+            }
+            break;
+        }
+        if (self->mode == 3 && Port_LangEur()) {
+            switch (self->cursorField) {
+            case 2: DateTimePicker_SetCursorField(self, 1); break;
+            case 1: DateTimePicker_SetCursorField(self, 0); break;
+            default: DateTimePicker_SetCursorField(self, 6); break;
+            }
+            break;
+        }
+#endif
         if (self->cursorField < 2) {
             DateTimePicker_SetCursorField(self, self->cursorField + 1);
         } else {

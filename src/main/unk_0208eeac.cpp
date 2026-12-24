@@ -62,6 +62,9 @@ extern "C" void InputModeIcon_Update() { sInputModeIcon.update(); }
 extern "C" void InputModeIcon_Draw() { sInputModeIcon.draw(); }
 
 void InputModeIcon::draw() {
+#ifdef __vita__
+    return;
+#endif
     if (isVisible != 0) {
         if (!isDrawBlocked()) {
             GXOamAttr *h = anim.getCell();

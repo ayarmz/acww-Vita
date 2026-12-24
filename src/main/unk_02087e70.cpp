@@ -11,6 +11,9 @@
 #include "proto/itcm/unk_01ffcfc0.h"
 #include "proto/main/unk_02087e70.h"
 #include "proto/main/unk_02088b98.h"
+#ifdef __vita__
+#include "../../modern/host/vita_port.h"
+#endif
 
 
 
@@ -111,6 +114,9 @@ extern "C" BOOL BugNet_HitTest(void *a, void *b, s32 rad, u8 *out) {
 extern "C" void Oam_LoadBuffers() {
     GX_LoadOAM(sOamBufferA, 0, 0x400);
     GXS_LoadOAM(sOamBufferB, 0, 0x400);
+#ifdef __vita__
+    vita_port_commit_hud_rects();
+#endif
 }
 
 extern "C" void Oam_FlushBuffers() {

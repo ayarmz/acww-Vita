@@ -4,9 +4,6 @@
 #include "proto/main/unk_020039ec.h"
 #include "proto/main/unk_020b7d10.h"
 #include "proto/main/unk_020b7d84.h"
-#ifdef __vita__
-#include "../../modern/host/vita_port.h"
-#endif
 
 extern "C" {
 }
@@ -66,9 +63,6 @@ extern "C" void Touch_Update(void) {
             sTouchReleaseFrames++;
         }
     }
-#ifdef __vita__
-    vita_port_inc_touch_tick();
-#endif
 }
 
 // Declarations for data defined further down (definition order sets the data layout)

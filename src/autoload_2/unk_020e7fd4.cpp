@@ -14,6 +14,9 @@
 #include "proto/autoload_2/unk_020e8208.h"
 #include "proto/autoload_2/unk_0211bcdc.h"
 #include "proto/main/unk_0206d49c.h"
+#ifdef __vita__
+#include "../../modern/host/vita_port.h"
+#endif
 
 struct Tree {
     TreeNode *root;
@@ -110,6 +113,19 @@ extern "C" void TouchPanel_Init(void) {
 }
 
 extern "C" void TouchPanel_Update(void) {
+#ifdef __vita__
+    int tx = 0xff, ty = 0xff;
+    int down = vita_port_consume_touch(&tx, &ty);
+    sTouchPoint.touch = down ? 1 : 0;
+    sTouchPoint.x = down ? (u16)tx : 0xff;
+    sTouchPoint.y = down ? (u16)ty : 0xff;
+    sTouchPoint.validity = 0;
+    gTouchChanged = sTouchPoint.touch ^ gTouchHeld;
+    gTouchHeld = sTouchPoint.touch;
+    gTouchX = sTouchPoint.x;
+    gTouchY = sTouchPoint.y;
+    return;
+#endif
     TPData buf[4];
     s32 idx;
     s32 i;

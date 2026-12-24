@@ -19,6 +19,10 @@
 #include "proto/ov134/unk_ov134_02291f60.h"
 #include "proto/ov138/unk_ov138_02295380.h"
 
+#ifdef __vita__
+extern "C" int Port_LangEur(void);
+#endif
+
 extern "C" {
 extern const u8 sDateSelectCursorLeftTable[5];
 extern const u8 sDateSelectCursorRightTable[5];
@@ -623,6 +627,13 @@ s32 DateSelectMenu::getCursorTargetX() {
     case 4:
         return ((MenuBottomButtonsBody *)&bottomButtons)->getTargetX(7);
     default:
+#ifdef __vita__
+        if (Port_LangEur() && (cursorSlot == 1 || cursorSlot == 2)) {
+            s32 left = DateTimePicker_GetFieldLeft(&picker, cursorSlot);
+            s32 w = (cursorSlot == 2) ? 20 : 32;
+            return left * 8 + w;
+        }
+#endif
         return sDateSelectCursorXTable[cursorSlot];
     }
 }
@@ -699,6 +710,26 @@ void DateSelectMenu::releaseCursor() {
 
 BOOL DateSelectMenu::moveCursorByPad(u32 pad) {
     u32 old = cursorSlot;
+#ifdef __vita__
+    if (Port_LangEur()) {
+        static const u8 kPalLeft[5]  = {1, 2, 2, 4, 4};
+        static const u8 kPalRight[5] = {0, 0, 1, 3, 3};
+        if (MenuKeys_HasLeft(pad)) {
+            cursorSlot = kPalLeft[cursorSlot];
+        } else if (MenuKeys_HasRight(pad)) {
+            cursorSlot = kPalRight[cursorSlot];
+        }
+        if (old != cursorSlot) {
+            return TRUE;
+        }
+        if (MenuKeys_HasUp(pad)) {
+            cursorSlot = sDateSelectCursorUpTable[cursorSlot];
+        } else if (MenuKeys_HasDown(pad)) {
+            cursorSlot = sDateSelectCursorDownTable[cursorSlot];
+        }
+        return (old != cursorSlot) ? TRUE : FALSE;
+    }
+#endif
     if (MenuKeys_HasLeft(pad)) {
         cursorSlot = sDateSelectCursorLeftTable[cursorSlot];
     } else if (MenuKeys_HasRight(pad)) {

@@ -19,6 +19,9 @@
 #include "proto/main/unk_0206db88.h"
 #include "proto/main/unk_0206e54c.h"
 #include "proto/main/unk_02097444.h"
+#ifdef __vita__
+#include "../../modern/host/vita_config.h"
+#endif
 
 
 extern "C" {
@@ -297,6 +300,13 @@ extern "C" BOOL MenuScreen_StepNop() { return TRUE; }
 
 extern "C" BOOL MenuScreen_StepAct01() {
     if (MenuScreen_LoadBackground(1)) {
+#ifdef __vita__
+        if (vita_config_is_single_screen()) {
+            sMenuScreenState.v = 3;
+            MenuScreen_SetupSubBg();
+            return TRUE;
+        }
+#endif
         sMenuScreenState.v = 2;
         Gfx2d_ShowLayer(1);
         Gfx2d_EnableMainWindows(2);
@@ -322,7 +332,11 @@ extern "C" BOOL MenuScreen_StepAct03() {
         MenuCtrl_SetTransitionActive();
         MenuCtrl_SetTransitionProgress(0);
         sMenuScreenProgress = 0x1000;
+#ifdef __vita__
+        sMenuScreenProgressStep = vita_config_is_single_screen() ? 0x400 : 0x200;
+#else
         sMenuScreenProgressStep = 0x200;
+#endif
         sMenuScreenState.v = 4;
     }
     return TRUE;
@@ -382,7 +396,11 @@ extern "C" BOOL MenuScreen_StepAct08() {
     }
     sMenuScreenState.v = 9;
     sMenuScreenProgress = 0x1000;
+#ifdef __vita__
+    sMenuScreenProgressStep = vita_config_is_single_screen() ? 0x400 : 0x200;
+#else
     sMenuScreenProgressStep = 0x200;
+#endif
     MenuScreen_SetFlags(1);
     return TRUE;
 }
@@ -391,12 +409,24 @@ extern "C" BOOL MenuScreen_StepAct09() {
     if (sMenuScreenProgress == 0) {
         if (!MenuScreen_HasFlags(1)) {
             Gfx2d_SetLayerPriority(5, 1);
+#ifdef __vita__
+            if (!vita_config_is_single_screen()) {
+                MenuScreen_LoadBackground(1);
+            }
+#else
             MenuScreen_LoadBackground(1);
+#endif
             MenuCtrl_ClearTransitionActive();
             sMenuScreenState.v = 10;
             gGfxMainOnTop = 0;
             Gfx2d_HideMainPlanes(0xe);
+#ifdef __vita__
+            if (!vita_config_is_single_screen()) {
+                Gfx2d_ShowLayer(1);
+            }
+#else
             Gfx2d_ShowLayer(1);
+#endif
             Gfx2d_ResetLayer(5);
             HudObjGfx_LoadForSceneSub();
             if (Unk_0206dc9c_IsZero(gFieldSceneKind)) {
@@ -416,6 +446,19 @@ extern "C" BOOL MenuScreen_StepAct09() {
 }
 
 extern "C" BOOL MenuScreen_StepAct0A() {
+#ifdef __vita__
+    if (vita_config_is_single_screen()) {
+        Gfx2d_DisableMainWindows(1);
+        Gfx2d_DisableMainWindows(2);
+        Gfx2d_HideMainPlanes(10);
+        Gfx2d_ResetLayer(1);
+        if (Camera_RestorePrevMode()) {
+            sMenuScreenState.v = 0xc;
+            MenuCtrl_ClearScreenChanging();
+        }
+        return TRUE;
+    }
+#endif
     Gfx2d_EnableMainWindows(2);
     Gfx2d_DisableMainWindows(1);
     Gfx2d_SetMainWin1Planes(0x1f);

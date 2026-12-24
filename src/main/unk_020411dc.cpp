@@ -14,6 +14,10 @@
 #include "proto/main/unk_020411dc.h"
 #include "proto/main/unk_0205b69c.h"
 #include "proto/main/unk_0208e6d8.h"
+#ifdef __vita__
+#include "../../modern/host/vita_config.h"
+#include "../../modern/host/vita_port.h"
+#endif
 
 // A transition kind's handlers: begin, end, update (per frame), at VBlank
 struct ScreenTransitionType {
@@ -49,6 +53,9 @@ static inline void Unk_02041104_Fill(u16 v, void *dst, u32 size) {
 }
 
 extern "C" void ScreenFade_Begin() {
+#ifdef __vita__
+    vita_port_set_iris_progress(-1);
+#endif
     ScreenTransition *s = &gScreenTransition;
     if (s->state == 3) {
         s->brightness = 0;
@@ -128,6 +135,13 @@ extern "C" void IrisWipe_SetupLayers() {
 }
 
 extern "C" void IrisWipe_Begin() {
+#ifdef __vita__
+    if (vita_config_is_single_screen()) {
+        vita_port_set_iris_progress(gScreenTransition.progress);
+        if (gScreenTransition.progress == 0x1000) Gfx2d_SetBrightness(0);
+        return;
+    }
+#endif
     volatile u16 z = 0;
     // the two tables are cleared together (they are adjacent in the original)
     MIi_CpuClear16(z, sIrisWipeTableA, sizeof sIrisWipeTableA);
@@ -141,6 +155,9 @@ extern "C" void IrisWipe_Begin() {
 }
 
 extern "C" void IrisWipe_End() {
+#ifdef __vita__
+    vita_port_set_iris_progress(-1);
+#endif
     Gfx2d_DisableMainWindows(1);
     Gfx2d_DisableSubWindows(1);
     if (sIrisWipeFlags & 1) {
@@ -153,6 +170,12 @@ extern "C" void IrisWipe_End() {
 }
 
 extern "C" void IrisWipe_Update() {
+#ifdef __vita__
+    if (vita_config_is_single_screen()) {
+        vita_port_set_iris_progress(gScreenTransition.progress);
+        return;
+    }
+#endif
     u16 *p;
     u16 t;
     ScreenTransition *s = &gScreenTransition;
@@ -200,6 +223,9 @@ extern "C" void IrisWipe_SwapTables() {
 }
 
 extern "C" void CutTransition_Begin() {
+#ifdef __vita__
+    vita_port_set_iris_progress(-1);
+#endif
     Gfx2d_SetBrightness(0);
 }
 
@@ -210,6 +236,9 @@ extern "C" void CutTransition_Update() {}
 extern "C" void CutTransition_VBlank() {}
 
 extern "C" void ScreenTransition_Init() {
+#ifdef __vita__
+    vita_port_set_iris_progress(-1);
+#endif
     gScreenTransition.state = 0;
     gScreenTransition.type = 0;
     gScreenTransition.brightness = -16;

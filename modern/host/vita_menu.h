@@ -12,6 +12,7 @@ void vita_menu_toggle(void);
 void vita_menu_close(void);
 void vita_menu_input(uint32_t buttons, uint32_t newly_pressed, int lx, int ly);
 void vita_menu_render(void);
+int vita_menu_take_restart_request(void);
 
 #ifdef __cplusplus
 }

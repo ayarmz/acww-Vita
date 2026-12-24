@@ -16,6 +16,8 @@ static VitaConfig g_cfg;
 static volatile uint32_t g_cfg_seq = 0;
 static volatile int g_cfg_loaded = 0;
 static volatile int g_boot_ds_lang = -1;
+static int64_t g_boot_rtc_offset = 0;
+static volatile int g_boot_rtc_ready = 0;
 
 static int clamp_i(int v, int lo, int hi) {
     if (v < lo) return lo;
@@ -33,6 +35,7 @@ void vita_config_defaults(VitaConfig *cfg) {
     cfg->show_fps = 0;
     cfg->menu_lang = 0;        // Deutsch
     cfg->ds_firmware_lang = 1; // English (USA ROM default)
+    cfg->rtc_offset_seconds = 0;
 }
 
 static void cfg_clamp(VitaConfig *cfg) {
@@ -44,6 +47,8 @@ static void cfg_clamp(VitaConfig *cfg) {
     cfg->show_fps = cfg->show_fps ? 1 : 0;
     cfg->menu_lang = clamp_i(cfg->menu_lang, 0, 1);
     cfg->ds_firmware_lang = clamp_i(cfg->ds_firmware_lang, 1, 5);
+    if (cfg->rtc_offset_seconds < -3155760000LL) cfg->rtc_offset_seconds = -3155760000LL;
+    if (cfg->rtc_offset_seconds > 3155760000LL) cfg->rtc_offset_seconds = 3155760000LL;
 }
 
 void vita_config_get(VitaConfig *out) {
@@ -116,6 +121,7 @@ void vita_config_load(void) {
                         else if (strcmp(k, "show_fps") == 0) cfg.show_fps = val;
                         else if (strcmp(k, "menu_lang") == 0) cfg.menu_lang = val;
                         else if (strcmp(k, "ds_firmware_lang") == 0) { cfg.ds_firmware_lang = val; has_ds_lang = 1; }
+                        else if (strcmp(k, "rtc_offset_seconds") == 0) cfg.rtc_offset_seconds = (int64_t)strtoll(v, NULL, 10);
                     }
                 }
                 if (!nl) break;
@@ -147,6 +153,12 @@ void vita_config_load(void) {
         vita_config_get(&cur);
         __atomic_store_n(&g_boot_ds_lang, cur.ds_firmware_lang, __ATOMIC_RELEASE);
     }
+    if (!__atomic_load_n(&g_boot_rtc_ready, __ATOMIC_ACQUIRE)) {
+        VitaConfig cur;
+        vita_config_get(&cur);
+        g_boot_rtc_offset = cur.rtc_offset_seconds;
+        __atomic_store_n(&g_boot_rtc_ready, 1, __ATOMIC_RELEASE);
+    }
 }
 
 void vita_config_save(void) {
@@ -169,7 +181,8 @@ void vita_config_save(void) {
         "interp_60fps=%d\n"
         "show_fps=%d\n"
         "menu_lang=%d\n"
-        "ds_firmware_lang=%d\n",
+        "ds_firmware_lang=%d\n"
+        "rtc_offset_seconds=%lld\n",
         cfg.layout_mode,
         cfg.control_scheme,
         cfg.sky_pivot_lift,
@@ -177,7 +190,8 @@ void vita_config_save(void) {
         cfg.interp_60fps,
         cfg.show_fps,
         cfg.menu_lang,
-        cfg.ds_firmware_lang);
+        cfg.ds_firmware_lang,
+        (long long)cfg.rtc_offset_seconds);
     if (n > 0) {
         sceIoWrite(fd, buf, (SceSize)n);
     }
@@ -230,6 +244,27 @@ int vita_config_is_single_screen(void) {
     VitaConfig cfg;
     vita_config_get(&cfg);
     return cfg.layout_mode != VITA_DISP_SIDE_BY_SIDE;
+}
+
+int64_t vita_config_get_rtc_offset(void) {
+    VitaConfig cfg;
+    vita_config_get(&cfg);
+    return cfg.rtc_offset_seconds;
+}
+
+int64_t vita_config_get_boot_rtc_offset(void) {
+    if (!__atomic_load_n(&g_boot_rtc_ready, __ATOMIC_ACQUIRE)) {
+        vita_config_load();
+    }
+    return g_boot_rtc_offset;
+}
+
+void vita_config_set_rtc_offset(int64_t offset_seconds) {
+    VitaConfig cfg;
+    vita_config_get(&cfg);
+    cfg.rtc_offset_seconds = offset_seconds;
+    vita_config_set(&cfg);
+    vita_config_save();
 }
 
 #endif

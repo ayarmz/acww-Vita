@@ -16,6 +16,24 @@
 #include "proto/ov002/unk_ov002_02200840.h"
 #include "proto/ov130/unk_ov130_02292360.h"
 
+#ifdef __vita__
+extern "C" int Port_LangEur(void);
+extern "C" void host_boot_log(const char *msg);
+static u32 NumberPad_MeasureLabelWidth(const u16 *screen, u32 startTile, u32 fallbackWidth) {
+    for (u32 row = 0; row < 31; row++) {
+        for (u32 col = 0; col < 32; col++) {
+            if ((screen[row * 32 + col] & 0x3ffu) == startTile) {
+                u32 below = screen[(row + 1) * 32 + col] & 0x3ffu;
+                if (below > startTile && (below - startTile) >= 4u && (below - startTile) <= 12u) {
+                    return below - startTile;
+                }
+            }
+        }
+    }
+    return fallbackWidth;
+}
+#endif
+
 // Declarations (definition order below sets the data layout)
 extern "C" const u8 sTitleTextIds[8];
 extern "C" const u8 sValueLabelTextIds[8];
@@ -191,6 +209,12 @@ void NumberPad::loadBg() {
         a = 0x14c;
         b = 6;
     }
+#ifdef __vita__
+    if (Port_LangEur()) {
+        u32 detected = NumberPad_MeasureLabelWidth(keyScreen, a, b);
+        b = detected;
+    }
+#endif
     o->createLabel(keyLayer, a, b, 0xf, 0, 0);
     o->redrawAligned(1, 0);
     o = NumberPad_AllocLabel(this);

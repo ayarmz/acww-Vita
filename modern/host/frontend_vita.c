@@ -7,9 +7,11 @@
 #include "vita_config.h"
 #include "vita_menu.h"
 
+#include <psp2/appmgr.h>
 #include <psp2/audioout.h>
 #include <psp2/ctrl.h>
 #include <psp2/display.h>
+#include <psp2/kernel/processmgr.h>
 #include <psp2/kernel/sysmem.h>
 #include <psp2/kernel/threadmgr.h>
 #include <psp2/power.h>
@@ -19,6 +21,7 @@
 #include <string.h>
 
 void host_boot_log(const char *msg);
+void frontend_backend_close(void);
 
 #ifdef ACWW_VITAGL_RENDER
 #include <vitaGL.h>
@@ -37,11 +40,24 @@ static uint32_t g_top_last_key = 0;
 static uint32_t g_ovl_last_key = 0;
 static uint32_t g_sub_vis_key = 0;
 static int g_sub_vis_val = 0;
-static GLuint g_2d_prog = 0;
-static GLint g_2d_u_key = -1;
-static GLint g_2d_u_alpha = -1;
+static GLuint g_2d_prog_opaque = 0;
+static GLint g_2d_op_u_sa = -1;
+static GLint g_2d_op_u_clamp = -1;
+static GLuint g_2d_prog_key = 0;
+static GLint g_2d_key_u_sa = -1;
+static GLint g_2d_key_u_clamp = -1;
+static GLint g_2d_key_u_h0 = -1;
+static GLint g_2d_key_u_h1 = -1;
+static GLuint g_2d_prog_key_nohole = 0;
+static GLint g_2d_knh_u_sa = -1;
+static GLint g_2d_knh_u_clamp = -1;
+static GLuint g_2d_prog_fast = 0;
+static GLint g_2d_fast_u_alpha = -1;
+static GLuint g_iris_prog = 0;
+static GLint g_iris_u_rsq = -1;
 uint32_t gpu2d_read32(uint32_t addr);
 uint32_t gpu2d_screen_gen(int screen);
+void gpu2d_screen_hud_rects(int screen, VitaHudRect *clock_r, VitaHudRect *wallet_r);
 const uint32_t *gpu3d_lines(void);
 extern uint32_t g_vita_2d_rendered[2];
 extern uint32_t g_vita_2d_skipped[2];
@@ -49,37 +65,96 @@ extern uint32_t g_vita_3d_rebuilds;
 extern uint32_t g_vita_3d_replays;
 
 static const char g_2d_vs[] =
+    "void main(float2 aPos, float2 aUv, out float4 vPos : POSITION, out float2 vTexel : TEXCOORD0) {\n"
+    "    vPos = float4(aPos, 0.0, 1.0);\n"
+    "    vTexel = aUv * float2(256.0, 192.0);\n"
+    "}\n";
+
+static const char g_2d_fs_opaque[] =
+    "float4 main(float2 vTexel : TEXCOORD0, uniform sampler2D uTex, uniform float4 uScaleAlpha, uniform float4 uClampRect) : COLOR {\n"
+    "    float2 t = vTexel - 0.5;\n"
+    "    float2 f = frac(t);\n"
+    "    float2 uv = (floor(t) + 0.5 + clamp((f - 0.5) * uScaleAlpha.xy + 0.5, 0.0, 1.0)) * float2(1.0 / 256.0, 1.0 / 192.0);\n"
+    "    uv = clamp(uv, uClampRect.xy, uClampRect.zw);\n"
+    "    float4 c = tex2D(uTex, uv);\n"
+    "    return float4(c.b, c.g, c.r, uScaleAlpha.z);\n"
+    "}\n";
+
+static const char g_2d_fs_key[] =
+    "float4 main(float2 vTexel : TEXCOORD0, uniform sampler2D uTex, uniform float4 uScaleAlpha, uniform float4 uClampRect, uniform float4 uHole0, uniform float4 uHole1) : COLOR {\n"
+    "    if (vTexel.x >= uHole0.x && vTexel.x <= uHole0.z && vTexel.y >= uHole0.y && vTexel.y <= uHole0.w) discard;\n"
+    "    if (vTexel.x >= uHole1.x && vTexel.x <= uHole1.z && vTexel.y >= uHole1.y && vTexel.y <= uHole1.w) discard;\n"
+    "    float2 t = vTexel - 0.5;\n"
+    "    float2 f = frac(t);\n"
+    "    float2 uv = (floor(t) + 0.5 + clamp((f - 0.5) * uScaleAlpha.xy + 0.5, 0.0, 1.0)) * float2(1.0 / 256.0, 1.0 / 192.0);\n"
+    "    uv = clamp(uv, uClampRect.xy, uClampRect.zw);\n"
+    "    float4 c = tex2D(uTex, uv);\n"
+    "    if (c.a < 0.004) discard;\n"
+    "    return float4(c.b, c.g, c.r, c.a) * uScaleAlpha.z;\n"
+    "}\n";
+
+static const char g_2d_fs_key_nohole[] =
+    "float4 main(float2 vTexel : TEXCOORD0, uniform sampler2D uTex, uniform float4 uScaleAlpha, uniform float4 uClampRect) : COLOR {\n"
+    "    float2 t = vTexel - 0.5;\n"
+    "    float2 f = frac(t);\n"
+    "    float2 uv = (floor(t) + 0.5 + clamp((f - 0.5) * uScaleAlpha.xy + 0.5, 0.0, 1.0)) * float2(1.0 / 256.0, 1.0 / 192.0);\n"
+    "    uv = clamp(uv, uClampRect.xy, uClampRect.zw);\n"
+    "    float4 c = tex2D(uTex, uv);\n"
+    "    if (c.a < 0.004) discard;\n"
+    "    return float4(c.b, c.g, c.r, c.a) * uScaleAlpha.z;\n"
+    "}\n";
+
+static const char g_2d_vs_fast[] =
     "void main(float2 aPos, float2 aUv, out float4 vPos : POSITION, out float2 vUv : TEXCOORD0) {\n"
     "    vPos = float4(aPos, 0.0, 1.0);\n"
     "    vUv = aUv;\n"
     "}\n";
 
-static const char g_2d_fs[] =
-    "float4 main(float2 vUv : TEXCOORD0, uniform sampler2D uTex, uniform float uKey, uniform float uAlpha) : COLOR {\n"
+static const char g_2d_fs_fast[] =
+    "float4 main(float2 vUv : TEXCOORD0, uniform sampler2D uTex, uniform float uAlpha) : COLOR {\n"
     "    float4 c = tex2D(uTex, vUv);\n"
-    "    if (uKey > 0.5) {\n"
-    "        if (c.a < 0.004) discard;\n"
-    "        return float4(c.b, c.g, c.r, c.a * uAlpha);\n"
-    "    }\n"
     "    return float4(c.b, c.g, c.r, uAlpha);\n"
     "}\n";
 
-static void vgl_2d_init(void) {
-    if (g_2d_prog) return;
+static const char g_iris_vs[] =
+    "void main(float2 aPos, float2 aUv, out float4 vPos : POSITION, out float2 vPx : TEXCOORD0) {\n"
+    "    vPos = float4(aPos, 0.0, 1.0);\n"
+    "    vPx = aUv * float2(960.0, 544.0);\n"
+    "}\n";
+
+static const char g_iris_fs[] =
+    "float4 main(float2 vPx : TEXCOORD0, uniform float uRadiusSq) : COLOR {\n"
+    "    float2 d = vPx - float2(480.0, 272.0);\n"
+    "    if (dot(d, d) < uRadiusSq) discard;\n"
+    "    return float4(0.0, 0.0, 0.0, 1.0);\n"
+    "}\n";
+
+static GLuint vgl_2d_build_prog(const char *vsrc, const char *fsrc, const char *tag) {
     GLint ok = 0;
     GLuint vs = glCreateShader(GL_CG_VERTEX_SHADER_EXT);
-    const char *vsrc = g_2d_vs;
     glShaderSource(vs, 1, &vsrc, NULL);
     glCompileShader(vs);
     glGetShaderiv(vs, GL_COMPILE_STATUS, &ok);
-    if (!ok) { host_boot_log("vgl_2d_init: VS compile failed"); glDeleteShader(vs); return; }
+    if (!ok) {
+        char msg[96];
+        snprintf(msg, sizeof(msg), "vgl_2d_init(%s): VS compile failed", tag);
+        host_boot_log(msg);
+        glDeleteShader(vs);
+        return 0;
+    }
 
     GLuint fs = glCreateShader(GL_CG_FRAGMENT_SHADER_EXT);
-    const char *fsrc = g_2d_fs;
     glShaderSource(fs, 1, &fsrc, NULL);
     glCompileShader(fs);
     glGetShaderiv(fs, GL_COMPILE_STATUS, &ok);
-    if (!ok) { host_boot_log("vgl_2d_init: FS compile failed"); glDeleteShader(vs); glDeleteShader(fs); return; }
+    if (!ok) {
+        char msg[96];
+        snprintf(msg, sizeof(msg), "vgl_2d_init(%s): FS compile failed", tag);
+        host_boot_log(msg);
+        glDeleteShader(vs);
+        glDeleteShader(fs);
+        return 0;
+    }
 
     GLuint prog = glCreateProgram();
     glAttachShader(prog, vs);
@@ -90,15 +165,59 @@ static void vgl_2d_init(void) {
     glGetProgramiv(prog, GL_LINK_STATUS, &ok);
     glDeleteShader(vs);
     glDeleteShader(fs);
-    if (!ok) { host_boot_log("vgl_2d_init: program link failed"); glDeleteProgram(prog); return; }
-    g_2d_prog = prog;
-    g_2d_u_key = glGetUniformLocation(g_2d_prog, "uKey");
-    g_2d_u_alpha = glGetUniformLocation(g_2d_prog, "uAlpha");
-    glUseProgram(g_2d_prog);
-    GLint u_tex = glGetUniformLocation(g_2d_prog, "uTex");
+    if (!ok) {
+        char msg[96];
+        snprintf(msg, sizeof(msg), "vgl_2d_init(%s): program link failed", tag);
+        host_boot_log(msg);
+        glDeleteProgram(prog);
+        return 0;
+    }
+    glUseProgram(prog);
+    GLint u_tex = glGetUniformLocation(prog, "uTex");
     if (u_tex >= 0) glUniform1i(u_tex, 0);
     glUseProgram(0);
-    host_boot_log("vgl_2d_init: ok");
+    return prog;
+}
+
+static void vgl_2d_init(void) {
+    if (!g_2d_prog_opaque) {
+        g_2d_prog_opaque = vgl_2d_build_prog(g_2d_vs, g_2d_fs_opaque, "opaque");
+        if (g_2d_prog_opaque) {
+            g_2d_op_u_sa = glGetUniformLocation(g_2d_prog_opaque, "uScaleAlpha");
+            g_2d_op_u_clamp = glGetUniformLocation(g_2d_prog_opaque, "uClampRect");
+        }
+    }
+    if (!g_2d_prog_key) {
+        g_2d_prog_key = vgl_2d_build_prog(g_2d_vs, g_2d_fs_key, "key");
+        if (g_2d_prog_key) {
+            g_2d_key_u_sa = glGetUniformLocation(g_2d_prog_key, "uScaleAlpha");
+            g_2d_key_u_clamp = glGetUniformLocation(g_2d_prog_key, "uClampRect");
+            g_2d_key_u_h0 = glGetUniformLocation(g_2d_prog_key, "uHole0");
+            g_2d_key_u_h1 = glGetUniformLocation(g_2d_prog_key, "uHole1");
+        }
+    }
+    if (!g_2d_prog_key_nohole) {
+        g_2d_prog_key_nohole = vgl_2d_build_prog(g_2d_vs, g_2d_fs_key_nohole, "key_nohole");
+        if (g_2d_prog_key_nohole) {
+            g_2d_knh_u_sa = glGetUniformLocation(g_2d_prog_key_nohole, "uScaleAlpha");
+            g_2d_knh_u_clamp = glGetUniformLocation(g_2d_prog_key_nohole, "uClampRect");
+        }
+    }
+    if (!g_2d_prog_fast) {
+        g_2d_prog_fast = vgl_2d_build_prog(g_2d_vs_fast, g_2d_fs_fast, "fast");
+        if (g_2d_prog_fast) {
+            g_2d_fast_u_alpha = glGetUniformLocation(g_2d_prog_fast, "uAlpha");
+        }
+    }
+    if (!g_iris_prog) {
+        g_iris_prog = vgl_2d_build_prog(g_iris_vs, g_iris_fs, "iris");
+        if (g_iris_prog) {
+            g_iris_u_rsq = glGetUniformLocation(g_iris_prog, "uRadiusSq");
+        }
+    }
+    if (g_2d_prog_opaque && g_2d_prog_key && g_2d_prog_key_nohole && g_2d_prog_fast && g_iris_prog) {
+        host_boot_log("vgl_2d_init: sharp-bilinear+fast+iris ok");
+    }
 }
 
 uint64_t g_vita_perf_snd7_ns = 0;
@@ -143,13 +262,15 @@ static void vgl_fill_rect(float x0, float y0, float w, float h, float r, float g
     glEnable(GL_DEPTH_TEST);
 }
 
-// draws a 256x192 raw 0xAARRGGBB texture (px) as a quad; RB-swap & optional alpha compositing over 3D run on the GPU
-static void vgl_blit_ex(GLuint *tex, const uint32_t *px, int upload, float x0, float y0, float w, float h, int use_alpha, int linear, float alpha) {
-    if (!g_2d_prog) return;
+static void vgl_blit_fast(GLuint *tex, const uint32_t *px, int upload,
+                          float x0, float y0, float w, float h, int linear, float alpha) {
+    if (!g_2d_prog_fast) return;
     const GLint filt = linear ? GL_LINEAR : GL_NEAREST;
     if (!*tex) {
         glGenTextures(1, tex);
         glBindTexture(GL_TEXTURE_2D, *tex);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filt);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filt);
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 256, 192, 0, GL_RGBA, GL_UNSIGNED_BYTE, px);
@@ -164,7 +285,7 @@ static void vgl_blit_ex(GLuint *tex, const uint32_t *px, int upload, float x0, f
     const float ny0 = 1.0f - (y0 / 544.0f) * 2.0f;
     const float ny1 = 1.0f - ((y0 + h) / 544.0f) * 2.0f;
     static float vtx[8];
-    static const float uv[8] = { 0, 0, 1, 0, 0, 1, 1, 1 };
+    static const float uv[8] = { 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f };
     vtx[0] = nx0; vtx[1] = ny0;
     vtx[2] = nx1; vtx[3] = ny0;
     vtx[4] = nx0; vtx[5] = ny1;
@@ -172,15 +293,14 @@ static void vgl_blit_ex(GLuint *tex, const uint32_t *px, int upload, float x0, f
     glDisable(GL_DEPTH_TEST);
     glDisable(GL_ALPHA_TEST);
     glDisable(GL_CULL_FACE);
-    if (use_alpha || alpha < 0.999f) {
+    if (alpha < 0.999f) {
         glEnable(GL_BLEND);
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     } else {
         glDisable(GL_BLEND);
     }
-    glUseProgram(g_2d_prog);
-    if (g_2d_u_key >= 0) glUniform1f(g_2d_u_key, use_alpha ? 1.0f : 0.0f);
-    if (g_2d_u_alpha >= 0) glUniform1f(g_2d_u_alpha, alpha);
+    glUseProgram(g_2d_prog_fast);
+    if (g_2d_fast_u_alpha >= 0) glUniform1f(g_2d_fast_u_alpha, alpha);
     glEnableVertexAttribArray(0);
     glEnableVertexAttribArray(1);
     glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, vtx);
@@ -193,8 +313,128 @@ static void vgl_blit_ex(GLuint *tex, const uint32_t *px, int upload, float x0, f
     glEnable(GL_DEPTH_TEST);
 }
 
+static void vgl_draw_iris(float radius) {
+    if (!g_iris_prog) return;
+    static const float vtx[8] = { -1.0f, 1.0f, 1.0f, 1.0f, -1.0f, -1.0f, 1.0f, -1.0f };
+    static const float uv[8] = { 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f };
+    const float rsq = (radius <= 0.1f) ? -1.0f : (radius * radius);
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_ALPHA_TEST);
+    glDisable(GL_CULL_FACE);
+    glDisable(GL_BLEND);
+    glUseProgram(g_iris_prog);
+    if (g_iris_u_rsq >= 0) glUniform1f(g_iris_u_rsq, rsq);
+    glEnableVertexAttribArray(0);
+    glEnableVertexAttribArray(1);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, vtx);
+    glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 0, uv);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    glDisableVertexAttribArray(1);
+    glDisableVertexAttribArray(0);
+    glUseProgram(0);
+    glEnable(GL_BLEND);
+    glEnable(GL_DEPTH_TEST);
+}
+
+// draws a 256x192 raw 0xAARRGGBB texture (px) or sub-rect as a quad; RB-swap, sharp-bilinear filtering & optional alpha/holes run on the GPU
+static void vgl_blit_sub(GLuint *tex, const uint32_t *px, int upload,
+                         float x0, float y0, float w, float h,
+                         float u0, float v0, float u1, float v1,
+                         int use_alpha, int use_sharp, float alpha,
+                         const float *hole0, const float *hole1) {
+    const int has_holes = use_alpha && ((hole0 && hole0[0] < hole0[2]) || (hole1 && hole1[0] < hole1[2]));
+    GLuint prog = use_alpha ? (has_holes ? g_2d_prog_key : g_2d_prog_key_nohole) : g_2d_prog_opaque;
+    if (!prog) return;
+    const GLint filt = use_sharp ? GL_LINEAR : GL_NEAREST;
+    if (!*tex) {
+        glGenTextures(1, tex);
+        glBindTexture(GL_TEXTURE_2D, *tex);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filt);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filt);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 256, 192, 0, GL_RGBA, GL_UNSIGNED_BYTE, px);
+    } else {
+        glBindTexture(GL_TEXTURE_2D, *tex);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filt);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filt);
+        if (upload) glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 256, 192, GL_RGBA, GL_UNSIGNED_BYTE, px);
+    }
+    const float nx0 = (x0 / 960.0f) * 2.0f - 1.0f;
+    const float nx1 = ((x0 + w) / 960.0f) * 2.0f - 1.0f;
+    const float ny0 = 1.0f - (y0 / 544.0f) * 2.0f;
+    const float ny1 = 1.0f - ((y0 + h) / 544.0f) * 2.0f;
+    static float vtx[8];
+    static float uv[8];
+    vtx[0] = nx0; vtx[1] = ny0;  uv[0] = u0; uv[1] = v0;
+    vtx[2] = nx1; vtx[3] = ny0;  uv[2] = u1; uv[3] = v0;
+    vtx[4] = nx0; vtx[5] = ny1;  uv[4] = u0; uv[5] = v1;
+    vtx[6] = nx1; vtx[7] = ny1;  uv[6] = u1; uv[7] = v1;
+
+    float sx = 1.0f, sy = 1.0f;
+    if (use_sharp) {
+        const float src_w = (u1 - u0) * 256.0f;
+        const float src_h = (v1 - v0) * 192.0f;
+        const float raw_sx = src_w > 0.0f ? (w / src_w) : 1.0f;
+        const float raw_sy = src_h > 0.0f ? (h / src_h) : 1.0f;
+        sx = raw_sx > 1.0f ? (raw_sx * 2.2f) : 1.0f;
+        sy = raw_sy > 1.0f ? (raw_sy * 2.2f) : 1.0f;
+    }
+    float cmin_u = u0 + 0.5f / 256.0f;
+    float cmax_u = u1 - 0.5f / 256.0f;
+    float cmin_v = v0 + 0.5f / 192.0f;
+    float cmax_v = v1 - 0.5f / 192.0f;
+    if (cmin_u > cmax_u) { float m = 0.5f * (cmin_u + cmax_u); cmin_u = cmax_u = m; }
+    if (cmin_v > cmax_v) { float m = 0.5f * (cmin_v + cmax_v); cmin_v = cmax_v = m; }
+
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_ALPHA_TEST);
+    glDisable(GL_CULL_FACE);
+    glUseProgram(prog);
+    if (use_alpha) {
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+        if (has_holes) {
+            static const float kNoHole[4] = { 0.0f, 0.0f, -1.0f, -1.0f };
+            if (g_2d_key_u_sa >= 0) glUniform4f(g_2d_key_u_sa, sx, sy, alpha, 0.0f);
+            if (g_2d_key_u_clamp >= 0) glUniform4f(g_2d_key_u_clamp, cmin_u, cmin_v, cmax_u, cmax_v);
+            const float *h0 = hole0 ? hole0 : kNoHole;
+            const float *h1 = hole1 ? hole1 : kNoHole;
+            if (g_2d_key_u_h0 >= 0) glUniform4f(g_2d_key_u_h0, h0[0], h0[1], h0[2], h0[3]);
+            if (g_2d_key_u_h1 >= 0) glUniform4f(g_2d_key_u_h1, h1[0], h1[1], h1[2], h1[3]);
+        } else {
+            if (g_2d_knh_u_sa >= 0) glUniform4f(g_2d_knh_u_sa, sx, sy, alpha, 0.0f);
+            if (g_2d_knh_u_clamp >= 0) glUniform4f(g_2d_knh_u_clamp, cmin_u, cmin_v, cmax_u, cmax_v);
+        }
+    } else {
+        if (alpha < 0.999f) {
+            glEnable(GL_BLEND);
+            glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        } else {
+            glDisable(GL_BLEND);
+        }
+        if (g_2d_op_u_sa >= 0) glUniform4f(g_2d_op_u_sa, sx, sy, alpha, 0.0f);
+        if (g_2d_op_u_clamp >= 0) glUniform4f(g_2d_op_u_clamp, cmin_u, cmin_v, cmax_u, cmax_v);
+    }
+    glEnableVertexAttribArray(0);
+    glEnableVertexAttribArray(1);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, vtx);
+    glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 0, uv);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    glDisableVertexAttribArray(1);
+    glDisableVertexAttribArray(0);
+    glUseProgram(0);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glEnable(GL_BLEND);
+    glEnable(GL_DEPTH_TEST);
+}
+
+static void vgl_blit_ex(GLuint *tex, const uint32_t *px, int upload, float x0, float y0, float w, float h, int use_alpha, int use_sharp, float alpha) {
+    vgl_blit_sub(tex, px, upload, x0, y0, w, h, 0.0f, 0.0f, 1.0f, 1.0f, use_alpha, use_sharp, alpha, NULL, NULL);
+}
+
 static void vgl_blit(GLuint *tex, const uint32_t *px, int upload, float x0, float y0, float w, float h, int use_alpha) {
-    vgl_blit_ex(tex, px, upload, x0, y0, w, h, use_alpha, 0, 1.0f);
+    vgl_blit_sub(tex, px, upload, x0, y0, w, h, 0.0f, 0.0f, 1.0f, 1.0f, use_alpha, 1, 1.0f, NULL, NULL);
 }
 
 #define VITA_SCREEN_W      960
@@ -322,6 +562,28 @@ static void vita_compute_layout(VitaDisplayMode mode, int main_screen, int sub_s
     }
 }
 
+static void vita_calc_fade(uint32_t mb, uint32_t bldcnt, uint32_t bldy,
+                           int require_all_planes, uint32_t *out_mode, uint32_t *out_f) {
+    uint32_t mm = (mb >> 14) & 3u;
+    uint32_t mf = mb & 0x1fu;
+    if (mf > 16u) mf = 16u;
+    if (mm != 1u && mm != 2u) { mm = 0u; mf = 0u; }
+
+    uint32_t bm = (bldcnt >> 6) & 3u;
+    uint32_t bf = bldy & 0x1fu;
+    if (bf > 16u) bf = 16u;
+    const int planes_ok = require_all_planes ? ((bldcnt & 0x3fu) == 0x3fu) : ((bldcnt & 0x01u) != 0u);
+    if (planes_ok && (bm == 2u || bm == 3u) && bf > 0u) {
+        uint32_t mapped = (bm == 2u) ? 1u : 2u;
+        if (mm == 0u || bf > mf) {
+            mm = mapped;
+            mf = bf;
+        }
+    }
+    *out_mode = mm;
+    *out_f = mf;
+}
+
 typedef struct {
     int has_3d;
     int main_screen;
@@ -329,6 +591,17 @@ typedef struct {
     VitaDisplayMode layout_mode;
     VitaLayout layout;
     uint32_t mb;
+    uint32_t dispcnt_a;
+    uint32_t bldcnt_a;
+    uint32_t bldy_a;
+    uint32_t dispcnt_b;
+    uint32_t mb_b;
+    uint32_t bldcnt_b;
+    uint32_t bldy_b;
+    uint8_t scene_id;
+    int iris_progress;
+    VitaHudRect hud_clock;
+    VitaHudRect hud_wallet;
     uint32_t main_gen;
     uint32_t sub_gen;
     const uint32_t *main_px;
@@ -362,6 +635,13 @@ static int vita_render_thread(SceSize args, void *argp) {
     static int s_inv_fade_frames = 0;
     static int s_boot_has_frame = 0;
     static int s_boot_frames = 0;
+    static int s_in_black_fade = 0;
+    static int s_iris_active = 0;
+    static float s_iris_cur = 0.0f;
+    static int s_prev_inv_overlay = 0;
+    static int s_inv_close_frames = 0;
+    static VitaRect s_inv_last_rect = { 180.0f, 47.0f, 600.0f, 450.0f };
+    static int s_inv_has_tex = 0;
     while (sceKernelWaitSema(g_render_sem_start, 1, NULL) >= 0) {
         if (!__atomic_load_n(&g_render_running, __ATOMIC_ACQUIRE)) break;
         const VitaRenderJob job = g_render_job;
@@ -377,16 +657,23 @@ static int vita_render_thread(SceSize args, void *argp) {
         }
 
         uint64_t t0 = host_plat_time_ns();
-        const uint32_t mb_mode = (job.mb >> 14) & 3u;
-        uint32_t mb_f = job.mb & 0x1fu;
-        if (mb_f > 16u) mb_f = 16u;
+        uint32_t eff_mode = 0u, eff_f = 0u;
+        uint32_t brd_mode = 0u, brd_f = 0u;
+        uint32_t sub_mode = 0u, sub_f = 0u;
+        vita_calc_fade(job.mb, job.bldcnt_a, job.bldy_a, 1, &eff_mode, &eff_f);
+        vita_calc_fade(job.mb, job.bldcnt_a, job.bldy_a, 0, &brd_mode, &brd_f);
+        vita_calc_fade(job.mb_b, job.bldcnt_b, job.bldy_b, 1, &sub_mode, &sub_f);
+        const int disp_off = (((job.dispcnt_a >> 16) & 3u) == 0u) || ((job.dispcnt_a & 0x80u) != 0u);
+        const int disp_off_b = (((job.dispcnt_b >> 16) & 1u) == 0u) || ((job.dispcnt_b & 0x80u) != 0u);
+        const int sub_black = disp_off_b || (sub_mode == 2u && sub_f == 16u);
+        const int sub_white = disp_off_b || (sub_mode == 1u && sub_f == 16u);
         if (!s_boot_has_frame) {
             s_boot_frames++;
             if (s_boot_frames > 180) {
                 s_boot_has_frame = 1;
             } else {
                 int boot_blank = 0;
-                if (mb_mode == 1u && mb_f == 16u) {
+                if (eff_mode == 1u && eff_f == 16u) {
                     boot_blank = 1;
                 } else if (!job.has_3d && job.main_px) {
                     boot_blank = 1;
@@ -399,6 +686,8 @@ static int vita_render_thread(SceSize args, void *argp) {
                     }
                 }
                 if (boot_blank) {
+                    s_inv_close_frames = 0;
+                    s_prev_inv_overlay = 0;
                     glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
                     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
                     uint64_t t1 = host_plat_time_ns();
@@ -415,8 +704,35 @@ static int vita_render_thread(SceSize args, void *argp) {
                 s_boot_has_frame = 1;
             }
         }
-        if (!lay->side_by_side && !lay->inv_overlay && (mb_mode == 1u || mb_mode == 2u) && mb_f == 16u) {
-            const float c = mb_mode == 1u ? 1.0f : 0.0f;
+        if (!lay->side_by_side && (!lay->inv_overlay || sub_black) &&
+            ((eff_mode == 2u && eff_f == 16u) || job.iris_progress >= 4096)) {
+            s_in_black_fade = 1;
+        }
+        if (!lay->side_by_side && (!lay->inv_overlay || sub_black) && s_in_black_fade && disp_off) {
+            s_inv_close_frames = 0;
+            s_prev_inv_overlay = 0;
+            glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+            glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+            uint64_t t1 = host_plat_time_ns();
+            vita_menu_render();
+            uint64_t t2 = host_plat_time_ns();
+            gpu3d_vitagl_swap();
+            uint64_t t3 = host_plat_time_ns();
+            __atomic_fetch_add(&g_render_acc_3d_ns, t1 - t0, __ATOMIC_RELAXED);
+            __atomic_fetch_add(&g_render_acc_blit_ns, t2 - t1, __ATOMIC_RELAXED);
+            __atomic_fetch_add(&g_render_acc_swap_ns, t3 - t2, __ATOMIC_RELAXED);
+            sceKernelSignalSema(g_render_sem_done, 1);
+            continue;
+        }
+        if (!disp_off && !(eff_mode == 2u && eff_f == 16u) && !(job.iris_progress >= 4096)) {
+            s_in_black_fade = 0;
+        }
+        if (!lay->side_by_side &&
+            ((eff_mode == 2u && eff_f == 16u && (!lay->inv_overlay || sub_black)) ||
+             (eff_mode == 1u && eff_f == 16u && (!lay->inv_overlay || sub_white)))) {
+            s_inv_close_frames = 0;
+            s_prev_inv_overlay = 0;
+            const float c = eff_mode == 1u ? 1.0f : 0.0f;
             glClearColor(c, c, c, 1.0f);
             glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
             uint64_t t1 = host_plat_time_ns();
@@ -462,8 +778,8 @@ static int vita_render_thread(SceSize args, void *argp) {
                 g_ovl_last_key = sub_key;
                 sub_upload = 1;
             }
-            vgl_blit(&g_overlay_tex[g_ovl_tex_idx], job.sub_px, sub_upload,
-                     lay->sub_r.x, lay->sub_r.y, lay->sub_r.w, lay->sub_r.h, 0);
+            vgl_blit_fast(&g_overlay_tex[g_ovl_tex_idx], job.sub_px, sub_upload,
+                          lay->sub_r.x, lay->sub_r.y, lay->sub_r.w, lay->sub_r.h, 1, 1.0f);
             if (job.has_3d) {
                 gpu3d_vitagl_draw_ex(1);
             }
@@ -493,6 +809,16 @@ static int vita_render_thread(SceSize args, void *argp) {
         uint64_t t1 = host_plat_time_ns();
 
         // 2D layers: Engine A (main_screen) + optional dim + Engine B (sub_screen)
+        const uint32_t c0 = job.main_px[0];
+        const uint32_t c1 = job.main_px[255];
+        const uint32_t c2 = job.main_px[191 * 256];
+        const uint32_t c3 = job.main_px[191 * 256 + 255];
+        const int full_2d_cover = !job.has_3d || (((c0 & c1 & c2 & c3) >> 24) == 0xffu);
+        const int use_hud_anchor = !lay->side_by_side && !lay->inv_overlay && job.has_3d &&
+                                   !full_2d_cover && job.main_screen == 1 &&
+                                   job.iris_progress < 0 &&
+                                   !((eff_mode == 1u || eff_mode == 2u) && eff_f > 0u) &&
+                                   job.scene_id != 0x2c && job.scene_id != 0x2d && job.scene_id != 0x3f;
         const uint32_t main_key = (job.main_gen << 1) | (uint32_t)(job.main_screen & 1);
         int main_upload = 0;
         if (!g_top_tex[g_top_tex_idx] || main_key != g_top_last_key) {
@@ -500,15 +826,79 @@ static int vita_render_thread(SceSize args, void *argp) {
             g_top_last_key = main_key;
             main_upload = 1;
         }
-        vgl_blit(&g_top_tex[g_top_tex_idx], job.main_px, main_upload,
-                 lay->main_r.x, lay->main_r.y, lay->main_r.w, lay->main_r.h, job.has_3d ? 1 : 0);
+        VitaHudRect u_rect[2] = { { 0, 0, 0, 0, 0 }, { 0, 0, 0, 0, 0 } };
+        if (use_hud_anchor) {
+            const VitaHudRect src_rect[2] = { job.hud_clock, job.hud_wallet };
+            for (int hi = 0; hi < 2; hi++) {
+                const VitaHudRect *hr = &src_rect[hi];
+                if (!hr->active || hr->x1 <= hr->x0 || hr->y1 <= hr->y0) continue;
+                int minX = (int)hr->x0 - 2;
+                int minY = (int)hr->y0 - 2;
+                int maxX = (int)hr->x1 + 2;
+                int maxY = (int)hr->y1 + 2;
+                if (minX < 0) minX = 0;
+                if (minY < 0) minY = 0;
+                if (maxX > 256) maxX = 256;
+                if (maxY > 192) maxY = 192;
+                if (minX < maxX && minY < maxY) {
+                    u_rect[hi].active = 1;
+                    u_rect[hi].x0 = (uint16_t)minX;
+                    u_rect[hi].y0 = (uint16_t)minY;
+                    u_rect[hi].x1 = (uint16_t)maxX;
+                    u_rect[hi].y1 = (uint16_t)maxY;
+                }
+            }
+            const float h0[4] = {
+                u_rect[0].active ? (float)u_rect[0].x0 : 0.0f,
+                u_rect[0].active ? (float)u_rect[0].y0 : 0.0f,
+                u_rect[0].active ? (float)u_rect[0].x1 : -1.0f,
+                u_rect[0].active ? (float)u_rect[0].y1 : -1.0f
+            };
+            const float h1[4] = {
+                u_rect[1].active ? (float)u_rect[1].x0 : 0.0f,
+                u_rect[1].active ? (float)u_rect[1].y0 : 0.0f,
+                u_rect[1].active ? (float)u_rect[1].x1 : -1.0f,
+                u_rect[1].active ? (float)u_rect[1].y1 : -1.0f
+            };
+            vgl_blit_sub(&g_top_tex[g_top_tex_idx], job.main_px, main_upload,
+                         lay->main_r.x, lay->main_r.y, lay->main_r.w, lay->main_r.h,
+                         0.0f, 0.0f, 1.0f, 1.0f, 1, 1, 1.0f, h0, h1);
+            const float sx = lay->main_r.w / 256.0f;
+            const float sy = lay->main_r.h / 192.0f;
+            for (int hi = 0; hi < 2; hi++) {
+                const VitaHudRect *r = &u_rect[hi];
+                if (!r->active || r->x1 <= r->x0 || r->y1 <= r->y0) continue;
+                const float anchor_dx = ((int)r->x0 + (int)r->x1 < 256) ? -108.0f : 108.0f;
+                vgl_blit_sub(&g_top_tex[g_top_tex_idx], job.main_px, 0,
+                             lay->main_r.x + anchor_dx + (float)r->x0 * sx,
+                             lay->main_r.y + (float)r->y0 * sy,
+                             (float)(r->x1 - r->x0) * sx,
+                             (float)(r->y1 - r->y0) * sy,
+                             (float)r->x0 / 256.0f, (float)r->y0 / 192.0f,
+                             (float)r->x1 / 256.0f, (float)r->y1 / 192.0f,
+                             1, 1, 1.0f, NULL, NULL);
+            }
+        } else {
+            vgl_blit(&g_top_tex[g_top_tex_idx], job.main_px, main_upload,
+                     lay->main_r.x, lay->main_r.y, lay->main_r.w, lay->main_r.h, job.has_3d ? 1 : 0);
+        }
 
-        if (!lay->side_by_side) {
-            const uint32_t c0 = job.main_px[0];
-            const uint32_t c1 = job.main_px[255];
-            const uint32_t c2 = job.main_px[191 * 256];
-            const uint32_t c3 = job.main_px[191 * 256 + 255];
-            const int full_2d_cover = !job.has_3d || (((c0 & c1 & c2 & c3) >> 24) == 0xffu);
+        const int can_inv_close = !lay->side_by_side && !lay->inv_overlay && !lay->show_sub &&
+                                  s_inv_has_tex && g_overlay_tex[g_ovl_tex_idx] &&
+                                  !disp_off && !disp_off_b && !s_in_black_fade &&
+                                  job.iris_progress < 0 &&
+                                  !(eff_mode == 2u && eff_f >= 8u) &&
+                                  !(sub_mode == 2u && sub_f >= 8u) &&
+                                  !((eff_mode == 1u || eff_mode == 2u) && eff_f == 16u);
+        if (lay->inv_overlay) {
+            s_inv_close_frames = 0;
+        } else if (s_prev_inv_overlay && can_inv_close) {
+            s_inv_close_frames = 6;
+        } else if (!can_inv_close) {
+            s_inv_close_frames = 0;
+        }
+
+        if (!lay->side_by_side && !lay->inv_overlay && s_inv_close_frames == 0) {
             if (full_2d_cover && !lay->sub_behind_3d) {
                 const float r = (float)((c0 >> 16) & 0xffu) * (1.0f / 255.0f);
                 const float g = (float)((c0 >> 8) & 0xffu) * (1.0f / 255.0f);
@@ -517,9 +907,9 @@ static int vita_render_thread(SceSize args, void *argp) {
                 vgl_fill_rect((float)(VITA_HUD_X + VITA_HUD_W), 0.0f,
                               (float)(VITA_SCREEN_W - VITA_HUD_X - VITA_HUD_W), (float)VITA_SCREEN_H, r, g, b, 1.0f);
             } else {
-                if ((mb_mode == 1u || mb_mode == 2u) && mb_f > 0u) {
-                    const float c = mb_mode == 1u ? 1.0f : 0.0f;
-                    const float a = (float)mb_f * (1.0f / 16.0f);
+                if ((brd_mode == 1u || brd_mode == 2u) && brd_f > 0u) {
+                    const float c = brd_mode == 1u ? 1.0f : 0.0f;
+                    const float a = (float)brd_f * (1.0f / 16.0f);
                     vgl_fill_rect(0.0f, 0.0f, (float)VITA_HUD_X, (float)VITA_SCREEN_H, c, c, c, a);
                     vgl_fill_rect((float)(VITA_HUD_X + VITA_HUD_W), 0.0f,
                                   (float)(VITA_SCREEN_W - VITA_HUD_X - VITA_HUD_W), (float)VITA_SCREEN_H, c, c, c, a);
@@ -529,7 +919,8 @@ static int vita_render_thread(SceSize args, void *argp) {
 
         int draw_sub = 1;
         uint32_t sub_key = 0;
-        if (lay->show_sub && !lay->sub_behind_3d && job.sub_px) {
+        const int inv_hidden_fade = lay->inv_overlay && (disp_off_b || (sub_mode == 2u && sub_f >= 14u));
+        if (lay->show_sub && !lay->sub_behind_3d && job.sub_px && !inv_hidden_fade) {
             sub_key = (job.sub_gen << 1) | (uint32_t)(job.sub_screen & 1);
             if ((job.sub_screen == 0 && job.layout_mode == VITA_DISP_SINGLE_PIP) || lay->inv_overlay) {
                 if (sub_key != g_sub_vis_key) {
@@ -546,23 +937,31 @@ static int vita_render_thread(SceSize args, void *argp) {
             draw_sub = 0;
         }
 
-        if (lay->inv_overlay && draw_sub) {
-            if (s_inv_fade_frames < 5) s_inv_fade_frames++;
+        if (lay->inv_overlay && !inv_hidden_fade) {
+            if (s_inv_fade_frames < 8) s_inv_fade_frames++;
         } else {
             s_inv_fade_frames = 0;
         }
-        const float inv_fade = (lay->inv_overlay && draw_sub) ? ((float)s_inv_fade_frames / 5.0f) : 1.0f;
+        float inv_e = 1.0f;
+        float inv_yoff = 0.0f;
+        if (lay->inv_overlay && !inv_hidden_fade) {
+            const float t = (float)s_inv_fade_frames * (1.0f / 8.0f);
+            const float inv = 1.0f - t;
+            inv_e = 1.0f - inv * inv * inv;
+            inv_yoff = 36.0f * (1.0f - inv_e);
+        }
 
-        if (lay->dim_bg && draw_sub) {
-            vgl_fill_rect(0.0f, 0.0f, (float)VITA_SCREEN_W, (float)VITA_SCREEN_H, 0.0f, 0.0f, 0.0f, 0.58f * inv_fade);
+        if (lay->dim_bg && !inv_hidden_fade) {
+            vgl_fill_rect(0.0f, 0.0f, (float)VITA_SCREEN_W, (float)VITA_SCREEN_H, 0.0f, 0.0f, 0.0f, 0.58f * inv_e);
         }
 
         if (lay->show_sub && !lay->sub_behind_3d && job.sub_px && draw_sub) {
+            const float sy_off = lay->inv_overlay ? inv_yoff : 0.0f;
             if (lay->inv_overlay && lay->sub_r.w < (float)VITA_HUD_W) {
-                vgl_fill_rect(lay->sub_r.x - 6.0f, lay->sub_r.y - 6.0f, lay->sub_r.w + 12.0f, lay->sub_r.h + 12.0f,
-                              0.0f, 0.0f, 0.0f, 0.35f * inv_fade);
-                vgl_fill_rect(lay->sub_r.x - 2.0f, lay->sub_r.y - 2.0f, lay->sub_r.w + 4.0f, lay->sub_r.h + 4.0f,
-                              0.88f, 0.86f, 0.80f, 0.80f * inv_fade);
+                vgl_fill_rect(lay->sub_r.x - 6.0f, lay->sub_r.y + sy_off - 6.0f, lay->sub_r.w + 12.0f, lay->sub_r.h + 12.0f,
+                              0.0f, 0.0f, 0.0f, 0.35f * inv_e);
+                vgl_fill_rect(lay->sub_r.x - 2.0f, lay->sub_r.y + sy_off - 2.0f, lay->sub_r.w + 4.0f, lay->sub_r.h + 4.0f,
+                              0.88f, 0.86f, 0.80f, 0.80f * inv_e);
             }
             int sub_upload = 0;
             if (!g_overlay_tex[g_ovl_tex_idx] || sub_key != g_ovl_last_key) {
@@ -570,10 +969,58 @@ static int vita_render_thread(SceSize args, void *argp) {
                 g_ovl_last_key = sub_key;
                 sub_upload = 1;
             }
-            const int use_linear = lay->sub_nearest ? 0 : ((lay->sub_r.w != 256.0f && !lay->side_by_side) ? 1 : 0);
-            vgl_blit_ex(&g_overlay_tex[g_ovl_tex_idx], job.sub_px, sub_upload,
-                        lay->sub_r.x, lay->sub_r.y, lay->sub_r.w, lay->sub_r.h, 0,
-                        use_linear, inv_fade);
+            if (lay->inv_overlay) {
+                s_inv_last_rect = lay->sub_r;
+                s_inv_has_tex = 1;
+            }
+            if (lay->sub_nearest) {
+                vgl_blit_fast(&g_overlay_tex[g_ovl_tex_idx], job.sub_px, sub_upload,
+                              lay->sub_r.x, lay->sub_r.y + sy_off, lay->sub_r.w, lay->sub_r.h, 0, inv_e);
+            } else if (job.sub_screen == 0 && job.scene_id == 0x2c) {
+                const float title_a = (eff_mode == 2u && eff_f > 0u) ? (1.0f - (float)eff_f * (1.0f / 16.0f)) : 1.0f;
+                vgl_blit_fast(&g_overlay_tex[g_ovl_tex_idx], job.sub_px, sub_upload,
+                              lay->sub_r.x, lay->sub_r.y + sy_off, lay->sub_r.w, lay->sub_r.h, 1, inv_e * title_a);
+            } else {
+                vgl_blit_ex(&g_overlay_tex[g_ovl_tex_idx], job.sub_px, sub_upload,
+                            lay->sub_r.x, lay->sub_r.y + sy_off, lay->sub_r.w, lay->sub_r.h, 0,
+                            1, inv_e);
+            }
+        } else if (s_inv_close_frames > 0) {
+            const float t = (float)s_inv_close_frames * (1.0f / 6.0f);
+            const float ce = t * t;
+            const float cy_off = 36.0f * (1.0f - ce);
+            vgl_fill_rect(0.0f, 0.0f, (float)VITA_SCREEN_W, (float)VITA_SCREEN_H, 0.0f, 0.0f, 0.0f, 0.58f * ce);
+            if (s_inv_last_rect.w < (float)VITA_HUD_W) {
+                vgl_fill_rect(s_inv_last_rect.x - 6.0f, s_inv_last_rect.y + cy_off - 6.0f,
+                              s_inv_last_rect.w + 12.0f, s_inv_last_rect.h + 12.0f,
+                              0.0f, 0.0f, 0.0f, 0.35f * ce);
+                vgl_fill_rect(s_inv_last_rect.x - 2.0f, s_inv_last_rect.y + cy_off - 2.0f,
+                              s_inv_last_rect.w + 4.0f, s_inv_last_rect.h + 4.0f,
+                              0.88f, 0.86f, 0.80f, 0.80f * ce);
+            }
+            vgl_blit_ex(&g_overlay_tex[g_ovl_tex_idx], job.sub_px, 0,
+                        s_inv_last_rect.x, s_inv_last_rect.y + cy_off,
+                        s_inv_last_rect.w, s_inv_last_rect.h, 0, 1, ce);
+            s_inv_close_frames--;
+        }
+        s_prev_inv_overlay = (lay->inv_overlay && !inv_hidden_fade) ? 1 : 0;
+        if (!lay->side_by_side && job.iris_progress >= 0) {
+            if (!s_iris_active) {
+                s_iris_cur = (float)job.iris_progress;
+                s_iris_active = 1;
+            } else if (job.iris_progress >= 4096) {
+                s_iris_cur = 4096.0f;
+            } else if (job.iris_progress == 0 && s_iris_cur < 32.0f) {
+                s_iris_cur = 0.0f;
+            } else {
+                s_iris_cur += ((float)job.iris_progress - s_iris_cur) * 0.42f;
+            }
+            const float radius = (1.0f - s_iris_cur * (1.0f / 4096.0f)) * 560.0f;
+            if (radius < 559.0f) {
+                vgl_draw_iris(radius);
+            }
+        } else {
+            s_iris_active = 0;
         }
         vita_menu_render();
         uint64_t t2 = host_plat_time_ns();
@@ -911,6 +1358,12 @@ void frontend_backend_frame(AcwwShm *shm) {
     const int menu_open_now = vita_menu_is_open();
     if (menu_open_now) {
         vita_menu_input(pad.buttons, newly_pressed, lx, ly);
+        if (vita_menu_take_restart_request()) {
+            vita_config_save();
+            frontend_backend_close();
+            sceAppMgrLoadExec("app0:eboot.bin", NULL, NULL);
+            sceKernelExitProcess(0);
+        }
         vita_port_set_stick(0, 0);
         vita_port_set_lstick(0, 0);
         vita_port_set_run_held(0);
@@ -986,103 +1439,144 @@ void frontend_backend_frame(AcwwShm *shm) {
     const uint32_t dispcnt_a = gpu2d_read32(0x04000000u);
     const int has_3d = ((dispcnt_a & 0x108u) == 0x108u) && (((dispcnt_a >> 16) & 3u) == 1u) && !(dispcnt_a & 0x80u);
     const uint32_t mb_now = gpu2d_read32(0x0400006Cu);
+    const uint32_t bldcnt_a = gpu2d_read32(0x04000050u);
+    const uint32_t bldy_a = gpu2d_read32(0x04000054u);
+    const uint32_t dispcnt_b = gpu2d_read32(0x04001000u);
+    const uint32_t mb_b = gpu2d_read32(0x0400106Cu);
+    const uint32_t bldcnt_b = gpu2d_read32(0x04001050u);
+    const uint32_t bldy_b = gpu2d_read32(0x04001054u);
+    const int iris_now = vita_port_get_iris_progress();
+    uint32_t eff_mode_now = 0u, eff_f_now = 0u;
+    uint32_t sub_mode_now = 0u, sub_f_now = 0u;
+    vita_calc_fade(mb_now, bldcnt_a, bldy_a, 1, &eff_mode_now, &eff_f_now);
+    vita_calc_fade(mb_b, bldcnt_b, bldy_b, 1, &sub_mode_now, &sub_f_now);
+    const int disp_off_now = (((dispcnt_a >> 16) & 3u) == 0u) || ((dispcnt_a & 0x80u) != 0u);
+    const int disp_off_b_now = (((dispcnt_b >> 16) & 1u) == 0u) || ((dispcnt_b & 0x80u) != 0u);
+    const uint32_t eff_fade_key = (eff_mode_now << 5) | eff_f_now;
+    const uint32_t sub_fade_key = (sub_mode_now << 5) | sub_f_now;
+
     VitaLayout layout;
     vita_compute_layout(layout_mode, main_screen, sub_screen, has_3d, &gs, g_manual_peek, &layout);
     static int s_prev_main_screen = -1;
     static int s_prev_has_3d = -1;
-    static uint32_t s_prev_mb = ~0u;
+    static int s_prev_disp_off_a = -1;
+    static int s_prev_disp_off_b = -1;
+    static uint32_t s_prev_eff_fade_key = ~0u;
+    static uint32_t s_prev_sub_fade_key = ~0u;
     static int s_prev_skip_top = 1;
+    static int s_top_stale = 1;
+    static uint32_t s_top_stale_gen = 0;
     const int top_just_enabled = (s_prev_skip_top && !layout.skip_top2d);
+    if (layout.skip_top2d) {
+        s_top_stale = 1;
+        s_top_stale_gen = gpu2d_screen_gen(0);
+    } else if (s_top_stale && gpu2d_screen_gen(0) != s_top_stale_gen) {
+        s_top_stale = 0;
+    }
     const int transition = (main_screen != s_prev_main_screen) || (has_3d != s_prev_has_3d) ||
-                           (mb_now != s_prev_mb) || top_just_enabled;
+                           (disp_off_now != s_prev_disp_off_a) || (disp_off_b_now != s_prev_disp_off_b) ||
+                           (eff_fade_key != s_prev_eff_fade_key) || (sub_fade_key != s_prev_sub_fade_key) ||
+                           top_just_enabled || (s_top_stale && !layout.skip_top2d);
     s_prev_main_screen = main_screen;
     s_prev_has_3d = has_3d;
-    s_prev_mb = mb_now;
+    s_prev_disp_off_a = disp_off_now;
+    s_prev_disp_off_b = disp_off_b_now;
+    s_prev_eff_fade_key = eff_fade_key;
+    s_prev_sub_fade_key = sub_fade_key;
     s_prev_skip_top = layout.skip_top2d ? 1 : 0;
     {
         extern volatile int g_vita_skip_top2d;
         g_vita_skip_top2d = layout.skip_top2d ? 1 : 0;
     }
-    if (top_just_enabled) {
+    if (sub_screen == 0 && (top_just_enabled || (s_top_stale && gpu2d_screen_gen(0) == s_top_stale_gen) ||
+                            disp_off_now || disp_off_b_now ||
+                            (eff_mode_now == 2u && eff_f_now >= 12u) ||
+                            (sub_mode_now == 2u && sub_f_now >= 12u) ||
+                            iris_now >= 4096)) {
         layout.show_sub = 0;
         layout.sub_behind_3d = 0;
+    }
+    if (sub_screen == 1 && !layout.side_by_side &&
+        (disp_off_b_now || (sub_mode_now == 2u && sub_f_now >= 14u) ||
+         ((eff_mode_now == 2u && eff_f_now == 16u) && (disp_off_b_now || (sub_mode_now == 2u && sub_f_now >= 12u))))) {
+        layout.show_sub = 0;
+        layout.dim_bg = 0;
+        layout.inv_overlay = 0;
     }
 #endif
 
     // 2. Poll front capacitive touch (1920x1088 -> 960x544 -> active DS bottom screen rect -> 256x192)
-    // With 1-tick edge-latching on release so double-taps always register cleanly in 30 Hz game logic.
-    static int s_prev_raw_down = 0;
-    static int s_release_latched = 0;
-    static uint32_t s_release_tick = 0;
-    static int s_release_frames = 0;
-    int raw_down = 0, raw_x = 0, raw_y = 0;
-    if (!menu_open_now) {
-        SceTouchData touch;
-        memset(&touch, 0, sizeof(touch));
-        int touch_ret = sceTouchPeek(SCE_TOUCH_PORT_FRONT, &touch, 1);
-        if (touch_ret >= 0 && touch.reportNum > 0) {
-            int x960 = clamp_int(touch.report[0].x / 2, 0, VITA_SCREEN_W - 1);
-            int y544 = clamp_int(touch.report[0].y / 2, 0, VITA_SCREEN_H - 1);
-            int box_x = (VITA_SCREEN_W - 256) / 2;
-            int box_y = (VITA_SCREEN_H - 384) / 2 + 192;
-            int box_w = 256;
-            int box_h = 192;
+    static int s_prev_menu_open = 0;
+    static int s_prev_touch_main = -1;
+    static int s_prev_inv_overlay = -1;
+    static int s_prev_layout_mode = -1;
+    static int s_touch_wait_lift = 0;
+
+    SceTouchData touch;
+    memset(&touch, 0, sizeof(touch));
+    int touch_ret = sceTouchPeek(SCE_TOUCH_PORT_FRONT, &touch, 1);
+    const int hw_down = (touch_ret > 0 && touch.reportNum > 0);
+
+    if (!hw_down) {
+        s_touch_wait_lift = 0;
+    }
+
 #ifdef ACWW_VITAGL_RENDER
-            if (g_vgl_active) {
-                box_x = (int)layout.touch_r.x;
-                box_y = (int)layout.touch_r.y;
-                box_w = (int)layout.touch_r.w;
-                box_h = (int)layout.touch_r.h;
-            }
-#endif
-#ifdef ACWW_VITAGL_RENDER
-            const int full_screen_touch = (g_vgl_active && !layout.side_by_side && !layout.inv_overlay &&
-                                           !(layout_mode == VITA_DISP_SINGLE_PIP && sub_screen == 1));
+    const int cur_touch_main = main_screen;
+    const int cur_inv_overlay = layout.inv_overlay;
 #else
-            const int full_screen_touch = 0;
+    const int cur_touch_main = 0;
+    const int cur_inv_overlay = 0;
 #endif
-            if (full_screen_touch ||
-                (x960 >= box_x && x960 < box_x + box_w && y544 >= box_y && y544 < box_y + box_h)) {
-                raw_x = clamp_int((x960 - box_x) * 256 / box_w, 0, 255);
-                raw_y = clamp_int((y544 - box_y) * 192 / box_h, 0, 191);
-                raw_down = 1;
-            }
+    const int touch_transition = (menu_open_now != s_prev_menu_open) ||
+                                 (cur_touch_main != s_prev_touch_main) ||
+                                 (cur_inv_overlay != s_prev_inv_overlay) ||
+                                 ((int)layout_mode != s_prev_layout_mode);
+    s_prev_menu_open = menu_open_now;
+    s_prev_touch_main = cur_touch_main;
+    s_prev_inv_overlay = cur_inv_overlay;
+    s_prev_layout_mode = (int)layout_mode;
+
+    if (touch_transition || menu_open_now) {
+        vita_port_reset_touch();
+        if (hw_down) {
+            s_touch_wait_lift = 1;
         }
     }
 
-    if (s_prev_raw_down && !raw_down) {
-        s_release_latched = 1;
-        s_release_tick = vita_port_get_touch_tick();
-        s_release_frames = 0;
+    int raw_down = 0, raw_x = 0, raw_y = 0;
+    if (!menu_open_now && !s_touch_wait_lift && hw_down) {
+        int x960 = clamp_int(touch.report[0].x / 2, 0, VITA_SCREEN_W - 1);
+        int y544 = clamp_int(touch.report[0].y / 2, 0, VITA_SCREEN_H - 1);
+        int box_x = (VITA_SCREEN_W - 256) / 2;
+        int box_y = (VITA_SCREEN_H - 384) / 2 + 192;
+        int box_w = 256;
+        int box_h = 192;
+#ifdef ACWW_VITAGL_RENDER
+        if (g_vgl_active) {
+            box_x = (int)layout.touch_r.x;
+            box_y = (int)layout.touch_r.y;
+            box_w = (int)layout.touch_r.w;
+            box_h = (int)layout.touch_r.h;
+        }
+        const int full_screen_touch = (g_vgl_active && !layout.side_by_side && !layout.inv_overlay &&
+                                       !(layout_mode == VITA_DISP_SINGLE_PIP && sub_screen == 1));
+#else
+        const int full_screen_touch = 0;
+#endif
+        if (box_w > 0 && box_h > 0 &&
+            (full_screen_touch ||
+             (x960 >= box_x && x960 < box_x + box_w && y544 >= box_y && y544 < box_y + box_h))) {
+            raw_x = clamp_int((x960 - box_x) * 256 / box_w, 0, 255);
+            raw_y = clamp_int((y544 - box_y) * 192 / box_h, 0, 191);
+            raw_down = 1;
+        }
     }
-    s_prev_raw_down = raw_down;
 
-    int out_down = raw_down;
-    int out_x = raw_x;
-    int out_y = raw_y;
-    if (s_release_latched) {
-        if (vita_port_get_touch_tick() != s_release_tick || ++s_release_frames >= 4) {
-            s_release_latched = 0;
-        } else {
-            out_down = 0;
-            out_x = 0;
-            out_y = 0;
-        }
-    }
-    shm->touch_down = out_down;
-    shm->touch_x = out_x;
-    shm->touch_y = out_y;
-    {
-        static int s_prev_td = 0;
-        static int s_tlog_cnt = 0;
-        if (out_down && !s_prev_td && s_tlog_cnt < 20) {
-            char tbuf[96];
-            snprintf(tbuf, sizeof(tbuf), "[touch] ds=(%d,%d)", out_x, out_y);
-            host_boot_log(tbuf);
-            s_tlog_cnt++;
-        }
-        s_prev_td = out_down;
-    }
+    vita_port_update_touch(raw_down, raw_x, raw_y);
+    shm->touch_down = raw_down;
+    shm->touch_x = raw_x;
+    shm->touch_y = raw_y;
 
     // Rolling FPS telemetry for the optional native FPS overlay
     {
@@ -1130,6 +1624,9 @@ void frontend_backend_frame(AcwwShm *shm) {
         if (transition) {
             extern void gpu2d_vita_wait_sync(void);
             gpu2d_vita_wait_sync();
+            if (!layout.skip_top2d && s_top_stale && gpu2d_screen_gen(0) != s_top_stale_gen) {
+                s_top_stale = 0;
+            }
         }
         if (has_3d) gpu3d_vitagl_snapshot();
         extern const uint32_t *render_screen(int screen);
@@ -1139,6 +1636,16 @@ void frontend_backend_frame(AcwwShm *shm) {
         g_render_job.layout_mode = layout_mode;
         g_render_job.layout = layout;
         g_render_job.mb = mb_now;
+        g_render_job.dispcnt_a = dispcnt_a;
+        g_render_job.bldcnt_a = bldcnt_a;
+        g_render_job.bldy_a = bldy_a;
+        g_render_job.dispcnt_b = dispcnt_b;
+        g_render_job.mb_b = mb_b;
+        g_render_job.bldcnt_b = bldcnt_b;
+        g_render_job.bldy_b = bldy_b;
+        g_render_job.scene_id = gs.scene_id;
+        g_render_job.iris_progress = iris_now;
+        gpu2d_screen_hud_rects(main_screen, &g_render_job.hud_clock, &g_render_job.hud_wallet);
         g_render_job.main_px = render_screen(main_screen);
         g_render_job.main_gen = gpu2d_screen_gen(main_screen);
         g_render_job.sub_px = layout.show_sub ? render_screen(sub_screen) : NULL;

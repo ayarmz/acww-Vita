@@ -125,9 +125,10 @@ static u32 vram_granule_diff(const u8 *a, const u8 *b) {
 static inline u32 vram_granule_diff(const u8 *a, const u8 *b) { return memcmp(a, b, GRANULE) != 0 ? 0u : GRANULE; }
 #endif
 u32 host_vram_bank_gen(int i) { return (i >= 0 && i < 9) ? sBankGen[i] : 0; }
-void host_vram_flush(void) {
+void host_vram_flush_masked(u16 skip_bank_mask) {
     for (int g = 0; g < NGRAN; g++) {
         if (sGran[g].bank >= 0) {
+            if (skip_bank_mask & (1u << sGran[g].bank)) continue;
             u8 *dst = sBanks + sOffset[sGran[g].bank] + sGran[g].off;
             u32 off = vram_granule_diff(dst, sGran[g].win);
             if (off < GRANULE) {
@@ -137,6 +138,9 @@ void host_vram_flush(void) {
             }
         }
     }
+}
+void host_vram_flush(void) {
+    host_vram_flush_masked(0);
 }
 
 static void remap(void) {
@@ -198,6 +202,12 @@ void host_vram_control(u32 addr, u8 value) {
     int i = addr == 0x04000248 ? 7 : addr == 0x04000249 ? 8 : (int)(addr - 0x04000240);
     if (i < 0 || i > 8 || addr == 0x04000247) return;
     if (sCnt[i] == value) return;
+#ifdef __vita__
+    {
+        extern void gpu2d_vita_wait_sync(void);
+        gpu2d_vita_wait_sync();
+    }
+#endif
     sCnt[i] = value;
     sBankGen[i]++;
     if (i < 7) sTexVramGen++;

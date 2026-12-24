@@ -1563,6 +1563,9 @@ void ChoiceSliderCursor::freeLabels() {
 }
 
 BOOL ChoiceSliderCursor::checkDeviceSwitch() {
+#ifdef __vita__
+    return FALSE;
+#endif
     BOOL r = FALSE;
     if (Input_IsTouchMode()) {
         if (Input_IsAnyKeyTrig()) {
@@ -1579,6 +1582,29 @@ BOOL ChoiceSliderCursor::checkDeviceSwitch() {
 }
 
 void ChoiceSliderCursor::updateFocus() {
+#ifdef __vita__
+    if (focus == 0) {
+        if (isOkButtonTapped()) {
+            focusOkButton();
+        } else if (!grabbing) {
+            BOOL a = Input_IsDownTrig();
+            BOOL b = Input_IsStartTrig();
+            if (a || b) {
+                if (a) {
+                    Snd_PlaySe(11);
+                }
+                focusOkButton();
+            }
+        }
+    } else if (focus == 1) {
+        if (grabbing) {
+            focusSlider();
+        } else if (Input_IsUpTrig()) {
+            Snd_PlaySe(11);
+            focusSlider();
+        }
+    }
+#else
     if (Input_IsTouchMode()) {
         if (focus == 0) {
             if (isOkButtonTapped()) {
@@ -1608,6 +1634,7 @@ void ChoiceSliderCursor::updateFocus() {
             }
         }
     }
+#endif
 }
 
 void ChoiceSliderCursor::updateGrab() {
@@ -1629,6 +1656,15 @@ void ChoiceSliderCursor::updateGrab() {
         }
     } else {
         r = FALSE;
+#ifdef __vita__
+        if (isKnobTouched()) {
+            Input_SetTouchMode();
+            r = TRUE;
+        } else if (isGrabKeyPressed()) {
+            Input_SetButtonMode();
+            r = TRUE;
+        }
+#else
         if (Input_IsTouchMode()) {
             if (isKnobTouched()) {
                 r = TRUE;
@@ -1638,6 +1674,7 @@ void ChoiceSliderCursor::updateGrab() {
                 r = TRUE;
             }
         }
+#endif
         if (r) {
             grabbing = 1;
             Input_Lock();
