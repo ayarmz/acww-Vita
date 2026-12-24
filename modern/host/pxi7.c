@@ -15,6 +15,8 @@
 #include "sys/CardCmd.h"
 
 #ifdef __vita__
+#include <psp2/io/fcntl.h>
+#include <psp2/io/stat.h>
 #include <psp2/kernel/processmgr.h>
 #include <psp2/kernel/threadmgr.h>
 #include <psp2/power.h>
@@ -276,6 +278,7 @@ static u32 sDirtyLo = 0xffffffffu;
 static u32 sDirtyHi;
 static int sSaveDirty;
 static uint64_t sLastWriteNs;
+static uint64_t sLastBackupNs = 0;
 static volatile int sSaveThreadRun;
 static volatile int sSaveForceFlush;
 
@@ -311,7 +314,53 @@ static void save_write_disk(const u8 *buf, u32 total_size, u32 at, u32 len) {
     fflush(sSaveFile);
 }
 
-static void save_flush_once(void) {
+static void save_write_backup(const u8 *buf, u32 total_size) {
+    if (!sSavePath || !buf || total_size == 0) return;
+
+    sceIoMkdir("ux0:data", 0777);
+    sceIoMkdir("ux0:data/acww", 0777);
+    sceIoMkdir("ux0:data/acww/backups", 0777);
+
+    const char *slash = strrchr(sSavePath, '/');
+    const char *base = slash ? (slash + 1) : sSavePath;
+    if (!*base) base = "save.sav";
+
+    char tmp[256], bak1[256], bak2[256], bak3[256];
+    snprintf(tmp, sizeof(tmp), "ux0:data/acww/backups/%s.tmp", base);
+    snprintf(bak1, sizeof(bak1), "ux0:data/acww/backups/%s.bak1", base);
+    snprintf(bak2, sizeof(bak2), "ux0:data/acww/backups/%s.bak2", base);
+    snprintf(bak3, sizeof(bak3), "ux0:data/acww/backups/%s.bak3", base);
+
+    SceUID fd = sceIoOpen(tmp, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0777);
+    if (fd < 0) return;
+
+    u32 written = 0;
+    while (written < total_size) {
+        int n = sceIoWrite(fd, buf + written, total_size - written);
+        if (n <= 0) break;
+        written += (u32)n;
+    }
+    sceIoClose(fd);
+
+    if (written != total_size) {
+        sceIoRemove(tmp);
+        return;
+    }
+
+    uint64_t now = host_plat_time_ns();
+    if (sLastBackupNs == 0 || (now >= sLastBackupNs && now - sLastBackupNs >= 30000000000ULL)) {
+        sceIoRemove(bak3);
+        sceIoRename(bak2, bak3);
+        sceIoRename(bak1, bak2);
+        sceIoRename(tmp, bak1);
+        sLastBackupNs = now;
+    } else {
+        sceIoRemove(bak1);
+        sceIoRename(tmp, bak1);
+    }
+}
+
+static void save_flush_once(int allow_backup) {
     if (sSaveMtx < 0) return;
     sceKernelLockMutex(sSaveMtx, 1, NULL);
     if (!sSaveDirty || !sSave || !sSavePath || sDirtyHi <= sDirtyLo) {
@@ -346,6 +395,7 @@ static void save_flush_once(void) {
 
     if (hi > lo) {
         save_write_disk(sSaveSnap, sz, lo, hi - lo);
+        if (allow_backup) save_write_backup(sSaveSnap, sz);
     }
 }
 
@@ -366,7 +416,8 @@ static int vita_save_thread(SceSize args, void *argp) {
             if (now >= last_ns && now - last_ns >= 350000000ULL) break;
             sceKernelDelayThreadCB(50000);
         }
-        save_flush_once();
+        int forced = __atomic_load_n(&sSaveForceFlush, __ATOMIC_ACQUIRE);
+        save_flush_once(!forced);
     }
     if (sPowerCb >= 0) {
         scePowerUnregisterCallback(sPowerCb);
@@ -386,7 +437,7 @@ void pxi7_save_flush_sync(int shutdown) {
             sceKernelDeleteThread(sSaveThread);
             sSaveThread = -1;
         }
-        save_flush_once();
+        save_flush_once(0);
         if (sSaveFile) {
             fflush(sSaveFile);
             fclose(sSaveFile);

@@ -249,9 +249,16 @@ static void vita_compute_layout(VitaDisplayMode mode, int main_screen, int sub_s
             out->sub_nearest = 1;
             out->skip_top2d = 0;
         } else {
-            out->sub_r = (VitaRect){ (float)(VITA_SCREEN_W - 208), 8.0f, 200.0f, 150.0f };
-            out->show_sub = manual_peek ? 1 : 0;
-            out->skip_top2d = manual_peek ? 0 : 1;
+            if (gs && gs->scene_id == 0x2c) {
+                out->sub_r = (VitaRect){ 12.0f, 12.0f, 224.0f, 168.0f };
+                out->show_sub = 1;
+                out->sub_nearest = 0;
+                out->skip_top2d = 0;
+            } else {
+                out->sub_r = (VitaRect){ (float)(VITA_SCREEN_W - 208), 8.0f, 200.0f, 150.0f };
+                out->show_sub = manual_peek ? 1 : 0;
+                out->skip_top2d = manual_peek ? 0 : 1;
+            }
         }
         return;
     }
@@ -259,9 +266,9 @@ static void vita_compute_layout(VitaDisplayMode mode, int main_screen, int sub_s
     // VITA_DISP_SINGLE_512 / VITA_DISP_SINGLE_724
     if (sub_screen == 1) {
         if (mode == VITA_DISP_SINGLE_512) {
-            // Exact 2x integer-scaled 512x384 centered overlay ((960-512)/2=224, (544-384)/2=80)
-            out->sub_r = (VitaRect){ 224.0f, 80.0f, 512.0f, 384.0f };
-            out->sub_nearest = 1;
+            // Centered 4:3 overlay (600x450, ~17% larger than 512x384)
+            out->sub_r = (VitaRect){ 180.0f, 47.0f, 600.0f, 450.0f };
+            out->sub_nearest = 0;
         } else {
             out->sub_r = full_43;
             out->sub_nearest = 0;
@@ -275,14 +282,10 @@ static void vita_compute_layout(VitaDisplayMode mode, int main_screen, int sub_s
     }
 
     if (gs && gs->scene_id == 0x2c) {
-        // Title screen: Side-by-Side so logo on top screen never covers the touch menu selection
-        const VitaRect left_r = { 0.0f, 92.0f, 480.0f, 360.0f };
-        const VitaRect right_r = { 480.0f, 92.0f, 480.0f, 360.0f };
-        out->main_r = (main_screen == 0) ? left_r : right_r;
-        out->sub_r = (sub_screen == 0) ? left_r : right_r;
-        out->touch_r = right_r;
+        // Title screen: full-size main screen with small subtle sky/logo screen in top-left corner
+        out->sub_r = (VitaRect){ 12.0f, 12.0f, 224.0f, 168.0f };
         out->show_sub = 1;
-        out->side_by_side = 1;
+        out->sub_nearest = 0;
         out->skip_top2d = 0;
         return;
     }
@@ -357,6 +360,8 @@ static int vita_render_thread(SceSize args, void *argp) {
 
     static int s_prev_skip_top2d = 0;
     static int s_inv_fade_frames = 0;
+    static int s_boot_has_frame = 0;
+    static int s_boot_frames = 0;
     while (sceKernelWaitSema(g_render_sem_start, 1, NULL) >= 0) {
         if (!__atomic_load_n(&g_render_running, __ATOMIC_ACQUIRE)) break;
         const VitaRenderJob job = g_render_job;
@@ -375,6 +380,41 @@ static int vita_render_thread(SceSize args, void *argp) {
         const uint32_t mb_mode = (job.mb >> 14) & 3u;
         uint32_t mb_f = job.mb & 0x1fu;
         if (mb_f > 16u) mb_f = 16u;
+        if (!s_boot_has_frame) {
+            s_boot_frames++;
+            if (s_boot_frames > 180) {
+                s_boot_has_frame = 1;
+            } else {
+                int boot_blank = 0;
+                if (mb_mode == 1u && mb_f == 16u) {
+                    boot_blank = 1;
+                } else if (!job.has_3d && job.main_px) {
+                    boot_blank = 1;
+                    for (int i = 0; i < 256 * 192; i += 61) {
+                        uint32_t rgb = job.main_px[i] & 0x00ffffffu;
+                        if (rgb != 0x00ffffffu && rgb != 0x000000u) {
+                            boot_blank = 0;
+                            break;
+                        }
+                    }
+                }
+                if (boot_blank) {
+                    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+                    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+                    uint64_t t1 = host_plat_time_ns();
+                    vita_menu_render();
+                    uint64_t t2 = host_plat_time_ns();
+                    gpu3d_vitagl_swap();
+                    uint64_t t3 = host_plat_time_ns();
+                    __atomic_fetch_add(&g_render_acc_3d_ns, t1 - t0, __ATOMIC_RELAXED);
+                    __atomic_fetch_add(&g_render_acc_blit_ns, t2 - t1, __ATOMIC_RELAXED);
+                    __atomic_fetch_add(&g_render_acc_swap_ns, t3 - t2, __ATOMIC_RELAXED);
+                    sceKernelSignalSema(g_render_sem_done, 1);
+                    continue;
+                }
+                s_boot_has_frame = 1;
+            }
+        }
         if (!lay->side_by_side && !lay->inv_overlay && (mb_mode == 1u || mb_mode == 2u) && mb_f == 16u) {
             const float c = mb_mode == 1u ? 1.0f : 0.0f;
             glClearColor(c, c, c, 1.0f);
@@ -518,7 +558,7 @@ static int vita_render_thread(SceSize args, void *argp) {
         }
 
         if (lay->show_sub && !lay->sub_behind_3d && job.sub_px && draw_sub) {
-            if (lay->inv_overlay && lay->sub_r.w == 512.0f) {
+            if (lay->inv_overlay && lay->sub_r.w < (float)VITA_HUD_W) {
                 vgl_fill_rect(lay->sub_r.x - 6.0f, lay->sub_r.y - 6.0f, lay->sub_r.w + 12.0f, lay->sub_r.h + 12.0f,
                               0.0f, 0.0f, 0.0f, 0.35f * inv_fade);
                 vgl_fill_rect(lay->sub_r.x - 2.0f, lay->sub_r.y - 2.0f, lay->sub_r.w + 4.0f, lay->sub_r.h + 4.0f,
@@ -530,7 +570,7 @@ static int vita_render_thread(SceSize args, void *argp) {
                 g_ovl_last_key = sub_key;
                 sub_upload = 1;
             }
-            const int use_linear = lay->sub_nearest ? 0 : ((lay->sub_r.w > 256.0f && !lay->side_by_side) ? 1 : 0);
+            const int use_linear = lay->sub_nearest ? 0 : ((lay->sub_r.w != 256.0f && !lay->side_by_side) ? 1 : 0);
             vgl_blit_ex(&g_overlay_tex[g_ovl_tex_idx], job.sub_px, sub_upload,
                         lay->sub_r.x, lay->sub_r.y, lay->sub_r.w, lay->sub_r.h, 0,
                         use_linear, inv_fade);

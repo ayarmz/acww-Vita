@@ -23,6 +23,8 @@ void host_boot_log(const char *msg);
 #define MAX_POLY_VERTS 10
 
 static int g_vgl_ready = 0;
+volatile int g_vita_hwdiag_mode = 0; // 0:Baseline, 1:NoDiscard, 2:RGBA8, 3:Both
+static int s_tex_force_rgba8 = 0;
 static G3RenderState g_render_snap;
 static uint32_t s_snap_tex_gen = 0;
 static int s_snap_tex_init = 0;
@@ -406,7 +408,27 @@ static GLuint tex_get(uint32_t texparam, uint32_t texpal, GLuint bound_tex) {
         }
         glGenTextures(1, &id);
         glBindTexture(GL_TEXTURE_2D, id);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_SHORT_5_5_5_1, px16);
+        if (s_tex_force_rgba8) {
+            const size_t bytes8 = (size_t)npix * 4u;
+            uint8_t *px8 = bytes8 <= sizeof(g_tex_scratch) ? g_tex_scratch : (uint8_t *)malloc(bytes8);
+            if (px8) {
+                uint8_t *p = px8;
+                for (uint32_t i = 0; i < npix; i++) {
+                    uint16_t v = px16[i];
+                    p[0] = k5to8[(v >> 11) & 31u];
+                    p[1] = k5to8[(v >> 6) & 31u];
+                    p[2] = k5to8[(v >> 1) & 31u];
+                    p[3] = (v & 1u) ? 255u : 0u;
+                    p += 4;
+                }
+                glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, px8);
+                if (px8 != g_tex_scratch) free(px8);
+            } else {
+                glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_SHORT_5_5_5_1, px16);
+            }
+        } else {
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_SHORT_5_5_5_1, px16);
+        }
         if (px16 != g_tex_scratch16) free(px16);
     }
 
@@ -472,7 +494,9 @@ typedef struct {
 } Shader3DGpu;
 
 static Shader3D g_sh_3d;
+static Shader3D g_sh_3d_opaque;
 static Shader3DGpu g_sh_3d_gpu;
+static Shader3DGpu g_sh_3d_gpu_opaque;
 
 #define VGL_MESH_MAX_VERTS 262144
 static G3GpuVertex g_mesh_vtx[VGL_MESH_MAX_VERTS];
@@ -619,6 +643,32 @@ static const char g_3d_fs[] =
     "    return r;\n"
     "}\n";
 
+static const char g_3d_fs_opaque[] =
+    "float4 main(\n"
+    "    float4 vCol : COLOR,\n"
+    "    float2 vUv  : TEXCOORD0,\n"
+    "    float  vFog : TEXCOORD1,\n"
+    "    uniform sampler2D uTex,\n"
+    "    uniform float uMode,\n"
+    "    uniform float uFogMode,\n"
+    "    uniform float4 uFogCol,\n"
+    "    uniform float4 uClearCol) : COLOR\n"
+    "{\n"
+    "    float4 r = vCol;\n"
+    "    if (uMode > 1.5) {\n"
+    "        float4 t = tex2D(uTex, vUv);\n"
+    "        r = float4(lerp(vCol.rgb, t.rgb, t.a), vCol.a);\n"
+    "    } else if (uMode > 0.5) {\n"
+    "        r = vCol * tex2D(uTex, vUv);\n"
+    "    }\n"
+    "    if (uFogMode > 1.5) {\n"
+    "        r.rgb = lerp(r.rgb, uClearCol.rgb, vFog * (1.0 - uFogCol.a));\n"
+    "    } else if (uFogMode > 0.5) {\n"
+    "        r.rgb = lerp(r.rgb, uFogCol.rgb, vFog);\n"
+    "    }\n"
+    "    return r;\n"
+    "}\n";
+
 static int compile_3d_shader(Shader3D *out, const char *fs_src, const char *tag) {
     GLint ok = 0;
     GLuint vs = glCreateShader(GL_CG_VERTEX_SHADER_EXT);
@@ -739,10 +789,14 @@ int gpu3d_vitagl_init(void) {
     g_vgl_ready = 1;
 
     compile_3d_shader(&g_sh_3d, g_3d_fs, "vgl_3d: ok");
+    compile_3d_shader(&g_sh_3d_opaque, g_3d_fs_opaque, "vgl_3d_op: ok");
     compile_3d_gpu_shader(&g_sh_3d_gpu, g_3d_fs, "vgl_3d_gpu: ok");
-    glClearColor(0.f, 0.f, 0.f, 1.f);
-    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
-    vglSwapBuffers(GL_FALSE);
+    compile_3d_gpu_shader(&g_sh_3d_gpu_opaque, g_3d_fs_opaque, "vgl_3d_gpu_op: ok");
+    for (int i = 0; i < 3; i++) {
+        glClearColor(0.f, 0.f, 0.f, 1.f);
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+        vglSwapBuffers(GL_FALSE);
+    }
     return 1;
 }
 
@@ -956,7 +1010,7 @@ static void pair_segs(G3Seg *cur, int ncur, const G3Seg *prev, int nprev) {
 }
 #endif
 
-static void draw_cpu_batches(int b0, int b1, int split_phase, int blend_enable, float alpha_ref, float fog_mode, const float fog_col[4], const float clear_col[4]) {
+static void draw_cpu_batches(int b0, int b1, int split_phase, int use_opaque_fs, int blend_enable, float alpha_ref, float fog_mode, const float fog_col[4], const float clear_col[4]) {
     if (b0 >= b1 || s_cache_nverts <= 0 || !s_cache_vbo) return;
     if (split_phase == 1) {
         int any = 0;
@@ -979,12 +1033,13 @@ static void draw_cpu_batches(int b0, int b1, int split_phase, int blend_enable, 
     glBlendEquation(GL_FUNC_ADD);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 
-    glUseProgram(g_sh_3d.prog);
-    if (g_sh_3d.u_aref >= 0) glUniform1f(g_sh_3d.u_aref, alpha_ref);
-    if (g_sh_3d.u_split >= 0) glUniform1f(g_sh_3d.u_split, 0.0f);
-    if (g_sh_3d.u_fog_mode >= 0) glUniform1f(g_sh_3d.u_fog_mode, fog_mode);
-    if (g_sh_3d.u_fog_col >= 0) glUniform4fv(g_sh_3d.u_fog_col, 1, fog_col);
-    if (g_sh_3d.u_clear_col >= 0) glUniform4fv(g_sh_3d.u_clear_col, 1, clear_col);
+    const Shader3D *sh = (use_opaque_fs && split_phase == 0 && g_sh_3d_opaque.prog) ? &g_sh_3d_opaque : &g_sh_3d;
+    glUseProgram(sh->prog);
+    if (sh->u_aref >= 0) glUniform1f(sh->u_aref, alpha_ref);
+    if (sh->u_split >= 0) glUniform1f(sh->u_split, 0.0f);
+    if (sh->u_fog_mode >= 0) glUniform1f(sh->u_fog_mode, fog_mode);
+    if (sh->u_fog_col >= 0) glUniform4fv(sh->u_fog_col, 1, fog_col);
+    if (sh->u_clear_col >= 0) glUniform4fv(sh->u_clear_col, 1, clear_col);
 
     glBindBuffer(GL_ARRAY_BUFFER, s_cache_vbo);
     glEnableVertexAttribArray(0);
@@ -1017,7 +1072,7 @@ static void draw_cpu_batches(int b0, int b1, int split_phase, int blend_enable, 
         if (split_phase == 2 && bat->tex_alpha == 2) continue;
         if ((int)bat->mode != cur_mode) {
             cur_mode = (int)bat->mode;
-            if (g_sh_3d.u_mode >= 0) glUniform1f(g_sh_3d.u_mode, (float)cur_mode);
+            if (sh->u_mode >= 0) glUniform1f(sh->u_mode, (float)cur_mode);
         }
         if (cur_mode != 0 && (bat->tex != cur_tex || (int)bat->wrap != cur_wrap)) {
             if (bat->tex != cur_tex) {
@@ -1045,7 +1100,7 @@ static void draw_cpu_batches(int b0, int b1, int split_phase, int blend_enable, 
             const int want_split = (bat->tex_alpha == 1) ? 1 : 0;
             if (cur_split != want_split) {
                 cur_split = want_split;
-                if (g_sh_3d.u_split >= 0) glUniform1f(g_sh_3d.u_split, (float)cur_split);
+                if (sh->u_split >= 0) glUniform1f(sh->u_split, (float)cur_split);
             }
             glDrawArrays(GL_TRIANGLES, (GLint)bat->first, (GLsizei)bat->count);
             continue;
@@ -1053,7 +1108,7 @@ static void draw_cpu_batches(int b0, int b1, int split_phase, int blend_enable, 
         const int want_split = (split_phase == 2 && bat->tex_alpha == 1) ? 2 : 0;
         if (cur_split != want_split) {
             cur_split = want_split;
-            if (g_sh_3d.u_split >= 0) glUniform1f(g_sh_3d.u_split, (float)cur_split);
+            if (sh->u_split >= 0) glUniform1f(sh->u_split, (float)cur_split);
         }
         const GLboolean dm = bat->depth_mask ? GL_TRUE : GL_FALSE;
         if (dm != cur_depth_mask) {
@@ -1085,7 +1140,7 @@ static void draw_cpu_batches(int b0, int b1, int split_phase, int blend_enable, 
     glBindBuffer(GL_ARRAY_BUFFER, 0);
 }
 
-static void draw_gpu_pass(const G3RenderState *rs, int want_trans, int split_phase, int tex_enable, int blend_enable, float alpha_ref, float fog_mode, const float fog_col[4], const float clear_col[4], const float fog_range[4], int interp_t) {
+static void draw_gpu_pass(const G3RenderState *rs, int want_trans, int split_phase, int use_opaque_fs, int tex_enable, int blend_enable, float alpha_ref, float fog_mode, const float fog_col[4], const float clear_col[4], const float fog_range[4], int interp_t) {
     const G3GpuDraw *draws = rs->gpuDraws;
     const int ndraws = rs->ngpuDraws;
     if (!draws || ndraws <= 0 || !g_mesh_vbo || !g_sh_3d_gpu.prog) return;
@@ -1122,13 +1177,14 @@ static void draw_gpu_pass(const G3RenderState *rs, int want_trans, int split_pha
         glDisable(GL_BLEND);
     }
 
-    glUseProgram(g_sh_3d_gpu.prog);
-    if (g_sh_3d_gpu.u_aref >= 0) glUniform1f(g_sh_3d_gpu.u_aref, alpha_ref);
-    if (g_sh_3d_gpu.u_split >= 0) glUniform1f(g_sh_3d_gpu.u_split, 0.0f);
-    if (g_sh_3d_gpu.u_fog_mode >= 0) glUniform1f(g_sh_3d_gpu.u_fog_mode, fog_mode);
-    if (g_sh_3d_gpu.u_fog_col >= 0) glUniform4fv(g_sh_3d_gpu.u_fog_col, 1, fog_col);
-    if (g_sh_3d_gpu.u_clear_col >= 0) glUniform4fv(g_sh_3d_gpu.u_clear_col, 1, clear_col);
-    if (g_sh_3d_gpu.u_fog_range >= 0) glUniform4fv(g_sh_3d_gpu.u_fog_range, 1, fog_range);
+    const Shader3DGpu *sh = (use_opaque_fs && !want_trans && split_phase == 0 && g_sh_3d_gpu_opaque.prog) ? &g_sh_3d_gpu_opaque : &g_sh_3d_gpu;
+    glUseProgram(sh->prog);
+    if (sh->u_aref >= 0) glUniform1f(sh->u_aref, alpha_ref);
+    if (sh->u_split >= 0) glUniform1f(sh->u_split, 0.0f);
+    if (sh->u_fog_mode >= 0) glUniform1f(sh->u_fog_mode, fog_mode);
+    if (sh->u_fog_col >= 0) glUniform4fv(sh->u_fog_col, 1, fog_col);
+    if (sh->u_clear_col >= 0) glUniform4fv(sh->u_clear_col, 1, clear_col);
+    if (sh->u_fog_range >= 0) glUniform4fv(sh->u_fog_range, 1, fog_range);
 
     glBindBuffer(GL_ARRAY_BUFFER, g_mesh_vbo);
     glEnableVertexAttribArray(0);
@@ -1200,7 +1256,7 @@ static void draw_gpu_pass(const G3RenderState *rs, int want_trans, int split_pha
         const int mode = !tex ? 0 : (pmode == 1 ? 2 : 1);
         if (mode != cur_mode) {
             cur_mode = mode;
-            if (g_sh_3d_gpu.u_mode >= 0) glUniform1f(g_sh_3d_gpu.u_mode, (float)cur_mode);
+            if (sh->u_mode >= 0) glUniform1f(sh->u_mode, (float)cur_mode);
         }
         if (cur_mode != 0 && (tex != cur_tex || (int)wrap != cur_wrap)) {
             if (tex != cur_tex) {
@@ -1266,79 +1322,79 @@ static void draw_gpu_pass(const G3RenderState *rs, int want_trans, int split_pha
                 c[11] = m2;
                 c[15] = m3;
             }
-            glUniform4fv(g_sh_3d_gpu.u_clip0, 1, c + 0);
-            glUniform4fv(g_sh_3d_gpu.u_clip1, 1, c + 4);
-            glUniform4fv(g_sh_3d_gpu.u_clip2, 1, c + 8);
-            glUniform4fv(g_sh_3d_gpu.u_clip3, 1, c + 12);
+            glUniform4fv(sh->u_clip0, 1, c + 0);
+            glUniform4fv(sh->u_clip1, 1, c + 4);
+            glUniform4fv(sh->u_clip2, 1, c + 8);
+            glUniform4fv(sh->u_clip3, 1, c + 12);
         } else {
-            glUniform4fv(g_sh_3d_gpu.u_clip0, 1, d->clip + 0);
-            glUniform4fv(g_sh_3d_gpu.u_clip1, 1, d->clip + 4);
-            glUniform4fv(g_sh_3d_gpu.u_clip2, 1, d->clip + 8);
-            glUniform4fv(g_sh_3d_gpu.u_clip3, 1, d->clip + 12);
+            glUniform4fv(sh->u_clip0, 1, d->clip + 0);
+            glUniform4fv(sh->u_clip1, 1, d->clip + 4);
+            glUniform4fv(sh->u_clip2, 1, d->clip + 8);
+            glUniform4fv(sh->u_clip3, 1, d->clip + 12);
         }
 #else
         (void)interp_t;
-        glUniform4fv(g_sh_3d_gpu.u_clip0, 1, d->clip + 0);
-        glUniform4fv(g_sh_3d_gpu.u_clip1, 1, d->clip + 4);
-        glUniform4fv(g_sh_3d_gpu.u_clip2, 1, d->clip + 8);
-        glUniform4fv(g_sh_3d_gpu.u_clip3, 1, d->clip + 12);
+        glUniform4fv(sh->u_clip0, 1, d->clip + 0);
+        glUniform4fv(sh->u_clip1, 1, d->clip + 4);
+        glUniform4fv(sh->u_clip2, 1, d->clip + 8);
+        glUniform4fv(sh->u_clip3, 1, d->clip + 12);
 #endif
         if (!have_base || memcmp(cur_base, d->base, sizeof(cur_base)) != 0) {
             memcpy(cur_base, d->base, sizeof(cur_base));
             have_base = 1;
-            glUniform4fv(g_sh_3d_gpu.u_base, 1, cur_base);
+            glUniform4fv(sh->u_base, 1, cur_base);
         }
         if (!have_tex_sb || memcmp(cur_tex_sb, d->tex_sb, sizeof(cur_tex_sb)) != 0) {
             memcpy(cur_tex_sb, d->tex_sb, sizeof(cur_tex_sb));
             have_tex_sb = 1;
-            glUniform4fv(g_sh_3d_gpu.u_tex_sb, 1, cur_tex_sb);
+            glUniform4fv(sh->u_tex_sb, 1, cur_tex_sb);
         }
         const int d_glit = d->glit ? 1 : 0;
         if (d_glit != cur_glit) {
             cur_glit = d_glit;
-            glUniform1f(g_sh_3d_gpu.u_glit, cur_glit ? 1.0f : 0.0f);
+            glUniform1f(sh->u_glit, cur_glit ? 1.0f : 0.0f);
         }
         const int d_wbuf = d->wbuffer ? 1 : 0;
-        if (g_sh_3d_gpu.u_wbuf >= 0 && d_wbuf != cur_wbuf) {
+        if (sh->u_wbuf >= 0 && d_wbuf != cur_wbuf) {
             cur_wbuf = d_wbuf;
-            glUniform1f(g_sh_3d_gpu.u_wbuf, cur_wbuf ? 1.0f : 0.0f);
+            glUniform1f(sh->u_wbuf, cur_wbuf ? 1.0f : 0.0f);
         }
-        if (g_sh_3d_gpu.u_zbias >= 0) {
+        if (sh->u_zbias >= 0) {
             const float zb = (attr & (1u << 14)) ? 0.000061f : 0.0f;
             if (!have_zbias || zb != cur_zbias) {
                 cur_zbias = zb;
                 have_zbias = 1;
-                glUniform1f(g_sh_3d_gpu.u_zbias, cur_zbias);
+                glUniform1f(sh->u_zbias, cur_zbias);
             }
         }
-        if (g_sh_3d_gpu.u_fog_poly >= 0) {
+        if (sh->u_fog_poly >= 0) {
             const int fp = (fog_enable && (attr & 0x8000u)) ? 1 : 0;
             if (fp != cur_fog_poly) {
                 cur_fog_poly = fp;
-                glUniform1f(g_sh_3d_gpu.u_fog_poly, cur_fog_poly ? 1.0f : 0.0f);
+                glUniform1f(sh->u_fog_poly, cur_fog_poly ? 1.0f : 0.0f);
             }
         }
         if (d_glit) {
             if (!have_lights || memcmp(cur_ldir, d->ldir, sizeof(cur_ldir)) != 0) {
                 memcpy(cur_ldir, d->ldir, sizeof(cur_ldir));
-                glUniform4fv(g_sh_3d_gpu.u_ldir0, 1, cur_ldir[0]);
-                glUniform4fv(g_sh_3d_gpu.u_ldir1, 1, cur_ldir[1]);
-                glUniform4fv(g_sh_3d_gpu.u_ldir2, 1, cur_ldir[2]);
-                glUniform4fv(g_sh_3d_gpu.u_ldir3, 1, cur_ldir[3]);
+                glUniform4fv(sh->u_ldir0, 1, cur_ldir[0]);
+                glUniform4fv(sh->u_ldir1, 1, cur_ldir[1]);
+                glUniform4fv(sh->u_ldir2, 1, cur_ldir[2]);
+                glUniform4fv(sh->u_ldir3, 1, cur_ldir[3]);
             }
             if (!have_lights || memcmp(cur_lcol, d->lcol, sizeof(cur_lcol)) != 0) {
                 memcpy(cur_lcol, d->lcol, sizeof(cur_lcol));
-                glUniform4fv(g_sh_3d_gpu.u_lcol0, 1, cur_lcol[0]);
-                glUniform4fv(g_sh_3d_gpu.u_lcol1, 1, cur_lcol[1]);
-                glUniform4fv(g_sh_3d_gpu.u_lcol2, 1, cur_lcol[2]);
-                glUniform4fv(g_sh_3d_gpu.u_lcol3, 1, cur_lcol[3]);
+                glUniform4fv(sh->u_lcol0, 1, cur_lcol[0]);
+                glUniform4fv(sh->u_lcol1, 1, cur_lcol[1]);
+                glUniform4fv(sh->u_lcol2, 1, cur_lcol[2]);
+                glUniform4fv(sh->u_lcol3, 1, cur_lcol[3]);
             }
             have_lights = 1;
         }
         const int want_split = (tex_alpha == 1) ? ((split_phase == 1) ? 1 : 2) : 0;
         if (cur_split != want_split) {
             cur_split = want_split;
-            if (g_sh_3d_gpu.u_split >= 0) glUniform1f(g_sh_3d_gpu.u_split, (float)cur_split);
+            if (sh->u_split >= 0) glUniform1f(sh->u_split, (float)cur_split);
         }
         glDrawArrays(GL_TRIANGLES, (GLint)d->first, (GLsizei)d->count);
     }
@@ -1354,6 +1410,14 @@ void gpu3d_vitagl_draw_ex(int skip_color_clear) {
     g_tex_setup_done = 0;
 
     const G3RenderState *rs = &g_render_snap;
+    const int hwdiag = __atomic_load_n(&g_vita_hwdiag_mode, __ATOMIC_RELAXED);
+    const int use_opaque_fs = (hwdiag == 1 || hwdiag == 3);
+    const int use_rgba8 = (hwdiag == 2 || hwdiag == 3);
+    if (use_rgba8 != s_tex_force_rgba8) {
+        s_tex_force_rgba8 = use_rgba8;
+        tex_cache_clear();
+        s_cache_valid = 0;
+    }
 
 #if VITA_3D_INTERP
     // Track 20 Hz list swaps & pair clip matrices for 60 FPS replay (acww-3ds gpu3d_lists.h)
@@ -1665,12 +1729,12 @@ void gpu3d_vitagl_draw_ex(int skip_color_clear) {
 
     if ((s_cache_nverts <= 0 || s_cache_nbatches <= 0 || !s_cache_vbo) && rs->ngpuDraws <= 0) return;
 
-    draw_cpu_batches(0, s_cache_opaque_batches, 0, blend_enable, alpha_ref, fog_mode, fog_col, clear_col);
-    draw_gpu_pass(rs, 0, 0, tex_enable, blend_enable, alpha_ref, fog_mode, fog_col, clear_col, fog_range, interp_t);
-    draw_cpu_batches(s_cache_opaque_batches, s_cache_nbatches, 1, blend_enable, alpha_ref, fog_mode, fog_col, clear_col);
-    draw_gpu_pass(rs, 1, 1, tex_enable, blend_enable, alpha_ref, fog_mode, fog_col, clear_col, fog_range, interp_t);
-    draw_cpu_batches(s_cache_opaque_batches, s_cache_nbatches, 2, blend_enable, alpha_ref, fog_mode, fog_col, clear_col);
-    draw_gpu_pass(rs, 1, 2, tex_enable, blend_enable, alpha_ref, fog_mode, fog_col, clear_col, fog_range, interp_t);
+    draw_cpu_batches(0, s_cache_opaque_batches, 0, use_opaque_fs, blend_enable, alpha_ref, fog_mode, fog_col, clear_col);
+    draw_gpu_pass(rs, 0, 0, use_opaque_fs, tex_enable, blend_enable, alpha_ref, fog_mode, fog_col, clear_col, fog_range, interp_t);
+    draw_cpu_batches(s_cache_opaque_batches, s_cache_nbatches, 1, 0, blend_enable, alpha_ref, fog_mode, fog_col, clear_col);
+    draw_gpu_pass(rs, 1, 1, 0, tex_enable, blend_enable, alpha_ref, fog_mode, fog_col, clear_col, fog_range, interp_t);
+    draw_cpu_batches(s_cache_opaque_batches, s_cache_nbatches, 2, 0, blend_enable, alpha_ref, fog_mode, fog_col, clear_col);
+    draw_gpu_pass(rs, 1, 2, 0, tex_enable, blend_enable, alpha_ref, fog_mode, fog_col, clear_col, fog_range, interp_t);
 
     glBindBuffer(GL_ARRAY_BUFFER, 0);
     glDisableVertexAttribArray(3);

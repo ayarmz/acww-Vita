@@ -13,6 +13,7 @@
 #endif
 
 extern int host_lang_get_mode(void);
+extern volatile int g_vita_hwdiag_mode;
 
 static volatile int g_menu_open = 0;
 static volatile int g_menu_sel = 0;
@@ -27,6 +28,7 @@ enum {
     MENU_ROW_INVERT_Y,
     MENU_ROW_INTERP,
     MENU_ROW_FPS,
+    MENU_ROW_HWDIAG,
     MENU_ROW_MENU_LANG,
     MENU_ROW_DS_LANG,
     MENU_ROW_SAVE,
@@ -87,6 +89,13 @@ static void menu_adjust_row(int row, int delta) {
     case MENU_ROW_FPS:
         cfg.show_fps ^= 1;
         break;
+    case MENU_ROW_HWDIAG: {
+        int m = __atomic_load_n(&g_vita_hwdiag_mode, __ATOMIC_RELAXED);
+        m = wrap_i(m + delta, 4);
+        __atomic_store_n(&g_vita_hwdiag_mode, m, __ATOMIC_RELEASE);
+        changed = 0;
+        break;
+    }
     case MENU_ROW_MENU_LANG:
         cfg.menu_lang ^= 1;
         break;
@@ -448,13 +457,13 @@ void vita_menu_render(void) {
                          de ? "ACWW Vita-Port Optionen" : "ACWW Vita Port Options");
 
         static const char *kDispDe[4] = {
-            "Single Auto (512x384)",
+            "Single Auto (600x450)",
             "Single Auto (724x544)",
             "Single + PiP",
             "Side-by-Side"
         };
         static const char *kDispEn[4] = {
-            "Single Auto (512x384)",
+            "Single Auto (600x450)",
             "Single Auto (724x544)",
             "Single + PiP",
             "Side-by-Side"
@@ -468,8 +477,15 @@ void vita_menu_render(void) {
             "Italian (ITA)", "Spanish (SPN)"
         };
 
+        static const char *kHwDiagModes[4] = {
+            "0: Baseline",
+            "1: NoDiscard",
+            "2: RGBA8",
+            "3: Both"
+        };
+
         const float row_y0 = py + 60.0f;
-        const float row_h = 34.0f;
+        const float row_h = 31.0f;
         for (int i = 0; i < MENU_ROW_COUNT; i++) {
             float ry = row_y0 + (float)i * row_h;
             const int active = (i == sel);
@@ -507,6 +523,13 @@ void vita_menu_render(void) {
                 lbl = de ? "FPS-Anzeige" : "FPS Overlay";
                 val = cfg.show_fps ? (de ? "AN" : "ON") : (de ? "AUS" : "OFF");
                 break;
+            case MENU_ROW_HWDIAG: {
+                int hm = __atomic_load_n(&g_vita_hwdiag_mode, __ATOMIC_RELAXED);
+                if (hm < 0 || hm > 3) hm = 0;
+                lbl = "HW-Diag (Temp)";
+                val = kHwDiagModes[hm];
+                break;
+            }
             case MENU_ROW_MENU_LANG:
                 lbl = de ? "Menü-Sprache" : "Menu Language";
                 val = (cfg.menu_lang == 0) ? "Deutsch" : "English";
