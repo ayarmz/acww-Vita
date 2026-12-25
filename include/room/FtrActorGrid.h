@@ -8,9 +8,14 @@ class FtrActor;
 
 // The furniture actors of a room by unit (two layers of 16 x 16 actor indices; FtrActorGrid_GetInstance). Defined in
 // src/ov004/unk_ov004_02233074.cpp (which still keeps its own copy of the class: switch it to this header).
+#ifdef __vita__
+#define FTR_GRID 32
+#else
+#define FTR_GRID 16
+#endif
 class FtrActorGrid {
 public:
-    u8 cells[2][16][16];
+    u8 cells[2][FTR_GRID][FTR_GRID];
     FtrActorGrid();
     ~FtrActorGrid();
     FtrActor *getActorAtPos(VecFx32 *p, s32 layer);

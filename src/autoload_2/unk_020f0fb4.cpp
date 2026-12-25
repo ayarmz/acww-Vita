@@ -49,6 +49,9 @@ void NNS_SndPlayerStopSeqByPlayerNo(s32 playerNo, s32 frames);
 extern u8 gVitaVoiceReady;
 extern u16 gVitaVoiceBank[3];
 extern u16 gVitaHouseWaveArc;
+BOOL NNS_SndArcLoadGroup(u32 a, void *heap);
+void Vita_TownTempo_Init(void);
+void Vita_TownTempo_Update(void);
 #endif
 void Snd_SetUnusedFlag(s32 v);
 }
@@ -85,6 +88,11 @@ void SndSceneBase::load() {
 }
 
 void SndSceneBase::update(s32 cameraDistance) {
+#ifdef __vita__
+    if (id == 1 || id == 2 || id == 3 || id == 60) {
+        Vita_TownTempo_Update();
+    }
+#endif
     return SndMgr_UpdateVolumeCurve(&gSndMgr, cameraDistance);
 }
 
@@ -254,11 +262,33 @@ SndScene01::SndScene01() {
 SndScene01::~SndScene01() {
 }
 
+#ifdef __vita__
+static void Vita_LoadOutdoorFtrAudio(SndSceneBase *self) {
+    void *t = Snd_GetHeap();
+    self->createPlayer4Heap();
+    self->createPlayer5Heap();
+    self->createPlayer6Heaps();
+    self->createPlayer17Heaps();
+    self->createPlayer18And19Heaps();
+    if (!NNS_SndArcLoadGroup(5, t)) {
+        host_boot_log("[snd] LoadGroup(5) outdoor ftr FAILED");
+    }
+    NNS_SndArcLoadWaveArc(gVitaHouseWaveArc, t);
+    SndMgr_LoadBank(&gSndMgr, 144);
+    NNS_SndPlayerSetPlayerVolume(18, 63);
+    NNS_SndPlayerSetPlayerVolume(19, 63);
+    Vita_TownTempo_Init();
+}
+#endif
+
 void SndScene01::load() {
     setupHeaps(0x21ef8, 1);
     createPlayer11Heaps(3);
     createPlayer13Heap();
     createPlayer12Heaps();
+#ifdef __vita__
+    Vita_LoadOutdoorFtrAudio(this);
+#endif
     NNS_SndHeapSaveState(Snd_GetHeap());
     SndMgr_LoadBank(&gSndMgr, 143);
     gSndMgr.keepHeap = 0;
@@ -297,6 +327,9 @@ void SndScene02::load() {
     setupHeaps(0x1f340, 2);
     createPlayer11Heaps(2);
     createPlayer12Heaps();
+#ifdef __vita__
+    Vita_LoadOutdoorFtrAudio(this);
+#endif
     NNS_SndHeapSaveState(Snd_GetHeap());
     SndMgr_LoadBank(&gSndMgr, 143);
     gSndMgr.keepHeap = 0;
@@ -315,6 +348,9 @@ void SndScene03::load() {
     createPlayer11Heaps(2);
     createPlayer13Heap();
     createPlayer12Heaps();
+#ifdef __vita__
+    Vita_LoadOutdoorFtrAudio(this);
+#endif
     NNS_SndHeapSaveState(Snd_GetHeap());
     SndMgr_LoadBank(&gSndMgr, 143);
     gSndMgr.keepHeap = 0;
@@ -779,6 +815,9 @@ void SndScene60::load() {
     setupHeaps(0x21ef8, 4);
     createPlayer11Heaps(2);
     createPlayer12Heaps();
+#ifdef __vita__
+    Vita_LoadOutdoorFtrAudio(this);
+#endif
     NNS_SndHeapSaveState(Snd_GetHeap());
     SndMgr_LoadBank(&gSndMgr, 143);
     gSndMgr.keepHeap = 0;

@@ -23,6 +23,10 @@ static const u32 kBankSize[9] = {0x20000, 0x20000, 0x20000, 0x20000, 0x10000, 0x
 // the slots as flat images for the frame being drawn (the banks OR-ed; unmapped slots zero)
 static u8 sImgFlat[4 * IMG_SLOT];
 static u8 sPalFlat[8 * PAL_SLOT];
+#ifdef __vita__
+extern u8 g_vita_port_tex_slot[IMG_SLOT];
+extern volatile int g_vita_port_tex_slot_used;
+#endif
 
 static void g3_tex_setup(void) {
     memset(sNImg, 0, sizeof sNImg);
@@ -46,7 +50,15 @@ static void g3_tex_setup(void) {
         }
     for (int s = 0; s < 4; s++) {
         u8 *d = sImgFlat + s * IMG_SLOT;
+#ifdef __vita__
+        if (!sNImg[s]) {
+            if (s == 3 && g_vita_port_tex_slot_used) memcpy(d, g_vita_port_tex_slot, IMG_SLOT);
+            else memset(d, 0, IMG_SLOT);
+            continue;
+        }
+#else
         if (!sNImg[s]) { memset(d, 0, IMG_SLOT); continue; }
+#endif
         memcpy(d, sImg[s][0], IMG_SLOT);
         for (int i = 1; i < sNImg[s]; i++)
             for (u32 k = 0; k < IMG_SLOT; k++) d[k] |= sImg[s][i][k];

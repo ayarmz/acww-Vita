@@ -6490,7 +6490,22 @@ BOOL SkyProc::onCreate() {
     return r4;
 }
 
+#if defined(__vita__) && defined(ACWW_VITA_PERF_LOG)
+extern "C" {
+unsigned long long vita_perf_now_us(void);
+void vita_perf_add_sky(unsigned int us);
+}
+struct VitaPerfSkyScope {
+    unsigned long long t0;
+    VitaPerfSkyScope() : t0(vita_perf_now_us()) {}
+    ~VitaPerfSkyScope() { vita_perf_add_sky((unsigned int)(vita_perf_now_us() - t0)); }
+};
+#endif
+
 BOOL SkyProc::onExecute() {
+#if defined(__vita__) && defined(ACWW_VITA_PERF_LOG)
+    VitaPerfSkyScope _perf_sky;
+#endif
     if (sSkyOutdoors != 0) {
         if (!MenuCtrl_IsMenuOnTop()) {
             StarTwinkle_Update(&data_021efc18);
@@ -6505,6 +6520,9 @@ BOOL SkyProc::onExecute() {
 }
 
 BOOL SkyProc::onDraw() {
+#if defined(__vita__) && defined(ACWW_VITA_PERF_LOG)
+    VitaPerfSkyScope _perf_sky;
+#endif
     if (sSkyOutdoors != 0) {
         SkySprites_Draw(&gSkySprites);
     }

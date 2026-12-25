@@ -44,6 +44,9 @@
 #include "proto/main/unk_020b7d10.h"
 #include "proto/ov004/unk_ov004_0221e7a8.h"
 #include "proto/ov004/unk_ov004_02229660.h"
+#ifdef __vita__
+#include "../../modern/host/vita_port.h"
+#endif
 
 
 
@@ -517,6 +520,9 @@ BOOL RoomTelephone::acceptsInteraction(void *a) {
 }
 
 BOOL RoomTelephone::onDelete() {
+#ifdef __vita__
+    vita_port_set_phone_status(0, 0);
+#endif
     releaseResources();
     sRoomTelephone = 0;
     return TRUE;
@@ -528,6 +534,12 @@ BOOL RoomTelephone::onDraw() {
 }
 
 BOOL RoomTelephone::onExecute() {
+#ifdef __vita__
+    const int on_call = (act == 2 || act == 3 || act == 4) ? 1 : 0;
+    void *ch = PlayerActor_GetCharacter(4);
+    const int near_phone = (ch != NULL && acceptsInteraction(ch)) ? 1 : 0;
+    vita_port_set_phone_status((on_call || near_phone) ? 1 : 0, on_call);
+#endif
     if (sRoomTelephoneActTable[act].exec) {
         (this->*sRoomTelephoneActTable[act].exec)();
     }

@@ -2,6 +2,15 @@
 #include "host_labels.h"
 #include "uptr.h"
 #include "types.h"
+#ifdef __vita__
+extern "C" {
+int VitaQol_FindBellStack(u16 *a);
+void Port_FtrTreeDrop(int x, int z, unsigned short item);
+unsigned short Port_FtrDropItem(unsigned short item);
+void Port_FtrDropDone(void);
+int Port_FtrDropFits(void *checkFreeUnit, unsigned kind, void *map, int x, int z, void *from);
+}
+#endif
 #include "sys/StackPad.h"
 #include "sys/ClockDateTime.h"
 #include "gfx/VecFx32.h"
@@ -5995,6 +6004,9 @@ extern "C" void TreeDrop_SpawnSpecial(FieldActionResultMsg *o, FieldActionReques
             q.x = pos.x;
             q.y = pos.y;
             PendingUnit_Reserve(x, &q, code, 0xfff1, 0, 0, 0, 0, 0, -1);
+#ifdef __vita__
+            Port_FtrTreeDrop(q.x, q.y, code);
+#endif
             s32 sy = pos.y;
             s32 sx = pos.x;
             ((u8 *)&o->dropUnits[0])[1] = sx;
@@ -7351,6 +7363,9 @@ extern "C" s32 FieldAction_RequestAtFreeUnit(s32 a, s32 b, u16 c) {
 
 namespace nC {
 extern "C" s32 FieldAction_RequestDrop(s32 a, u16 b) {
+#ifdef __vita__
+    b = Port_FtrDropItem(b);
+#endif
     volatile u16 id = 0xfff1;
     id = b;
     BOOL in = FALSE;
@@ -7359,7 +7374,13 @@ extern "C" s32 FieldAction_RequestDrop(s32 a, u16 b) {
     if (v2 >= 0xa7 && v1 <= 0xc6) {
         in = TRUE;
     }
+#ifdef __vita__
+    s32 r = FieldAction_RequestAtFreeUnit(a, in ? 0x1a : 0x10, b);
+    Port_FtrDropDone();
+    return r;
+#else
     return FieldAction_RequestAtFreeUnit(a, in ? 0x1a : 0x10, b);
+#endif
 }
 }
 
@@ -7472,6 +7493,9 @@ extern "C" s32 FieldAction_FindDropUnit(u32 kind, Vec2 *p, u8 *out) {
             u16 *t;
             q = *p;
             t = FieldAction_CheckFreeUnit(kind, w, x, y, &q);
+#ifdef __vita__
+            if (t != NULL && !Port_FtrDropFits((void *)FieldAction_CheckFreeUnit, kind, w, x, y, &q)) t = NULL;
+#endif
             if (t != NULL && *t == 0xfff1) {
                 Vec2 q2;
                 q2.x = x;
@@ -7713,7 +7737,11 @@ extern "C" s32 FieldAction_Add(FieldActionRequest *e, u32 a1, s32 type, Vec2 *po
                     if (Inventory_GetEmptyLetter() == 0) {
                         type++;
                     }
+#ifdef __vita__
+                } else if (Pocket_FindEmpty() < 0 && VitaQol_FindBellStack(&a6) == -1) {
+#else
                 } else if (Pocket_FindEmpty() < 0) {
+#endif
                     type++;
                 }
             }

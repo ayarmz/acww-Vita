@@ -6,6 +6,7 @@
 #include "vita_port.h"
 #include "vita_config.h"
 #include "vita_menu.h"
+#include "vita_perf.h"
 
 #include <psp2/appmgr.h>
 #include <psp2/audioout.h>
@@ -602,6 +603,7 @@ typedef struct {
     int iris_progress;
     VitaHudRect hud_clock;
     VitaHudRect hud_wallet;
+    float sub_u0, sub_v0, sub_u1, sub_v1;
     uint32_t main_gen;
     uint32_t sub_gen;
     const uint32_t *main_px;
@@ -973,7 +975,14 @@ static int vita_render_thread(SceSize args, void *argp) {
                 s_inv_last_rect = lay->sub_r;
                 s_inv_has_tex = 1;
             }
-            if (lay->sub_nearest) {
+            const int sub_zoomed = (job.sub_u0 > 0.0001f || job.sub_v0 > 0.0001f ||
+                                    job.sub_u1 < 0.9999f || job.sub_v1 < 0.9999f);
+            if (sub_zoomed) {
+                vgl_blit_sub(&g_overlay_tex[g_ovl_tex_idx], job.sub_px, sub_upload,
+                             lay->sub_r.x, lay->sub_r.y + sy_off, lay->sub_r.w, lay->sub_r.h,
+                             job.sub_u0, job.sub_v0, job.sub_u1, job.sub_v1,
+                             0, lay->sub_nearest ? 0 : 1, inv_e, NULL, NULL);
+            } else if (lay->sub_nearest) {
                 vgl_blit_fast(&g_overlay_tex[g_ovl_tex_idx], job.sub_px, sub_upload,
                               lay->sub_r.x, lay->sub_r.y + sy_off, lay->sub_r.w, lay->sub_r.h, 0, inv_e);
             } else if (job.sub_screen == 0 && job.scene_id == 0x2c) {
@@ -1031,6 +1040,11 @@ static int vita_render_thread(SceSize args, void *argp) {
         __atomic_fetch_add(&g_render_acc_3d_ns, t1 - t0, __ATOMIC_RELAXED);
         __atomic_fetch_add(&g_render_acc_blit_ns, t2 - t1, __ATOMIC_RELAXED);
         __atomic_fetch_add(&g_render_acc_swap_ns, t3 - t2, __ATOMIC_RELAXED);
+#ifdef ACWW_VITA_PERF_LOG
+        vita_perf_add_render((uint32_t)((t1 - t0) / 1000ULL),
+                             (uint32_t)((t2 - t1) / 1000ULL),
+                             (uint32_t)((t3 - t2) / 1000ULL));
+#endif
         sceKernelSignalSema(g_render_sem_done, 1);
     }
     return 0;
@@ -1194,6 +1208,9 @@ AcwwShm *frontend_backend_open(const char *argv0) {
     }
     g_shm->magic = ACWW_SHM_MAGIC;
     vita_config_load();
+#ifdef ACWW_VITA_PERF_LOG
+    vita_perf_init();
+#endif
 
     sceCtrlSetSamplingMode(SCE_CTRL_MODE_ANALOG);
     sceTouchSetSamplingState(SCE_TOUCH_PORT_FRONT, SCE_TOUCH_SAMPLING_STATE_START);
@@ -1354,10 +1371,24 @@ void frontend_backend_frame(AcwwShm *shm) {
         ry = clamp_int(rry, -127, 127);
     }
 
+    VitaDesignState ds;
+    vita_port_get_design_state(&ds);
+    VitaLookState look;
+    vita_port_get_look_state(&look);
+
+    int phone_shortcut_opened = 0;
+    if (!vita_menu_is_open() && cfg.phone_look_changer && look.valid && look.on_call &&
+        (newly_pressed & SCE_CTRL_SQUARE)) {
+        vita_menu_open_look_changer();
+        phone_shortcut_opened = 1;
+    }
+
     uint32_t keys = 0;
     const int menu_open_now = vita_menu_is_open();
     if (menu_open_now) {
-        vita_menu_input(pad.buttons, newly_pressed, lx, ly);
+        if (!phone_shortcut_opened) {
+            vita_menu_input(pad.buttons, newly_pressed, lx, ly);
+        }
         if (vita_menu_take_restart_request()) {
             vita_config_save();
             frontend_backend_close();
@@ -1398,6 +1429,7 @@ void frontend_backend_frame(AcwwShm *shm) {
                 vita_port_set_run_held((pad.buttons & SCE_CTRL_CIRCLE) != 0);
                 if (pad.buttons & SCE_CTRL_RTRIGGER) keys |= (1u << 8);   // DS R
                 if (pad.buttons & SCE_CTRL_LTRIGGER) keys |= (1u << 9);   // DS L
+                if (pad.buttons & SCE_CTRL_SQUARE)   keys |= (1u << 10);  // DS X (Tool cycle / Grid / Menu X)
                 if (pad.buttons & SCE_CTRL_RIGHT)    keys |= (1u << 4);   // DS Right
                 if (pad.buttons & SCE_CTRL_LEFT)     keys |= (1u << 5);   // DS Left
                 if (pad.buttons & SCE_CTRL_UP)       keys |= (1u << 6);   // DS Up
@@ -1428,7 +1460,11 @@ void frontend_backend_frame(AcwwShm *shm) {
             vita_port_set_lstick(0, 0);
             vita_port_set_run_held(0);
         }
-        vita_port_set_stick(rx, ry);
+        if (ds.active && !ds.confirming && cfg.design_enhancements) {
+            vita_port_set_stick(0, 0);
+        } else {
+            vita_port_set_stick(rx, ry);
+        }
         shm->keys = keys;
     }
 
@@ -1456,7 +1492,19 @@ void frontend_backend_frame(AcwwShm *shm) {
     const uint32_t sub_fade_key = (sub_mode_now << 5) | sub_f_now;
 
     VitaLayout layout;
-    vita_compute_layout(layout_mode, main_screen, sub_screen, has_3d, &gs, g_manual_peek, &layout);
+    int peek_eff = g_manual_peek ? 1 : 0;
+    {
+        // Slingshot sky view: on while the shot animation runs (safety expiry after ~6 s)
+        static int s_sling_frames = 0;
+        if (cfg.qol_sling_sky && vita_port_get_sling_sky() && s_sling_frames < 360) {
+            s_sling_frames++;
+            peek_eff = 1;
+        } else {
+            if (!vita_port_get_sling_sky()) s_sling_frames = 0;
+            else vita_port_set_sling_sky(0);
+        }
+    }
+    vita_compute_layout(layout_mode, main_screen, sub_screen, has_3d, &gs, peek_eff, &layout);
     static int s_prev_main_screen = -1;
     static int s_prev_has_3d = -1;
     static int s_prev_disp_off_a = -1;
@@ -1544,6 +1592,58 @@ void frontend_backend_frame(AcwwShm *shm) {
         }
     }
 
+    // Design Editor Right-Stick Zoom (UV crop shared by renderer & touch mapping)
+    static float s_design_zoom = 1.0f;
+    static float s_design_cx = 128.0f;
+    static float s_design_cy = 72.0f;
+    static int s_prev_design_active = 0;
+    float sub_u0 = 0.0f, sub_v0 = 0.0f, sub_u1 = 1.0f, sub_v1 = 1.0f;
+    const int design_zoom_on = (ds.active && !ds.confirming && cfg.design_enhancements);
+    if (!design_zoom_on) {
+        s_design_zoom = 1.0f;
+        s_design_cx = 128.0f;
+        s_design_cy = 72.0f;
+        vita_port_set_design_zoom(1.0f);
+    } else {
+        if (!s_prev_design_active) {
+            s_design_zoom = 1.0f;
+            s_design_cx = 128.0f;
+            s_design_cy = 72.0f;
+        }
+        if (!menu_open_now) {
+            if (ry != 0) {
+                s_design_zoom += (-(float)ry / 127.0f) * 0.05f;
+                if (s_design_zoom < 1.0f) s_design_zoom = 1.0f;
+                if (s_design_zoom > 3.0f) s_design_zoom = 3.0f;
+            }
+            if (ds.cursor_mode == 2) {
+                float tcx = 64.0f + (float)ds.cursor_x * 4.0f + 2.0f;
+                float tcy = 8.0f + (float)ds.cursor_y * 4.0f + 2.0f;
+                s_design_cx += (tcx - s_design_cx) * 0.28f;
+                s_design_cy += (tcy - s_design_cy) * 0.28f;
+            } else if (!hw_down && s_design_zoom > 1.02f) {
+                s_design_cx += ((float)rx / 127.0f) * (2.5f / s_design_zoom);
+                if (s_design_cx < 0.0f) s_design_cx = 0.0f;
+                if (s_design_cx > 256.0f) s_design_cx = 256.0f;
+                s_design_cy += (72.0f - s_design_cy) * 0.15f;
+            }
+        }
+        float vw = 1.0f / s_design_zoom;
+        float vh = 1.0f / s_design_zoom;
+        float u0 = (s_design_cx / 256.0f) - vw * 0.5f;
+        float v0 = (s_design_cy / 192.0f) - vh * 0.5f;
+        if (u0 < 0.0f) u0 = 0.0f;
+        if (v0 < 0.0f) v0 = 0.0f;
+        if (u0 + vw > 1.0f) u0 = 1.0f - vw;
+        if (v0 + vh > 1.0f) v0 = 1.0f - vh;
+        sub_u0 = u0;
+        sub_v0 = v0;
+        sub_u1 = u0 + vw;
+        sub_v1 = v0 + vh;
+        vita_port_set_design_zoom(s_design_zoom);
+    }
+    s_prev_design_active = design_zoom_on;
+
     int raw_down = 0, raw_x = 0, raw_y = 0;
     if (!menu_open_now && !s_touch_wait_lift && hw_down) {
         int x960 = clamp_int(touch.report[0].x / 2, 0, VITA_SCREEN_W - 1);
@@ -1567,8 +1667,10 @@ void frontend_backend_frame(AcwwShm *shm) {
         if (box_w > 0 && box_h > 0 &&
             (full_screen_touch ||
              (x960 >= box_x && x960 < box_x + box_w && y544 >= box_y && y544 < box_y + box_h))) {
-            raw_x = clamp_int((x960 - box_x) * 256 / box_w, 0, 255);
-            raw_y = clamp_int((y544 - box_y) * 192 / box_h, 0, 191);
+            float fx = (float)(x960 - box_x) / (float)box_w;
+            float fy = (float)(y544 - box_y) / (float)box_h;
+            raw_x = clamp_int((int)((sub_u0 + fx * (sub_u1 - sub_u0)) * 256.0f), 0, 255);
+            raw_y = clamp_int((int)((sub_v0 + fy * (sub_v1 - sub_v0)) * 192.0f), 0, 191);
             raw_down = 1;
         }
     }
@@ -1600,21 +1702,6 @@ void frontend_backend_frame(AcwwShm *shm) {
     // 4. Present
 #ifdef ACWW_VITAGL_RENDER
     if (g_vgl_active && g_render_thread >= 0) {
-#ifdef ACWW_VITA_PERF_LOG
-        static uint64_t s_prev_frame_ns = 0;
-        static uint64_t s_acc_tot_ns = 0;
-        static uint64_t s_max_frame_ns = 0;
-        static uint32_t s_prof_frames = 0;
-
-        uint64_t t0 = host_plat_time_ns();
-        if (s_prev_frame_ns) {
-            uint64_t dt = t0 - s_prev_frame_ns;
-            s_acc_tot_ns += dt;
-            if (dt > s_max_frame_ns) s_max_frame_ns = dt;
-        }
-        s_prev_frame_ns = t0;
-#endif
-
         if (g_render_in_flight) {
             uint64_t tw0 = host_plat_time_ns();
             vita_render_wait();
@@ -1645,6 +1732,10 @@ void frontend_backend_frame(AcwwShm *shm) {
         g_render_job.bldy_b = bldy_b;
         g_render_job.scene_id = gs.scene_id;
         g_render_job.iris_progress = iris_now;
+        g_render_job.sub_u0 = sub_u0;
+        g_render_job.sub_v0 = sub_v0;
+        g_render_job.sub_u1 = sub_u1;
+        g_render_job.sub_v1 = sub_v1;
         gpu2d_screen_hud_rects(main_screen, &g_render_job.hud_clock, &g_render_job.hud_wallet);
         g_render_job.main_px = render_screen(main_screen);
         g_render_job.main_gen = gpu2d_screen_gen(main_screen);
@@ -1654,71 +1745,7 @@ void frontend_backend_frame(AcwwShm *shm) {
         sceKernelSignalSema(g_render_sem_start, 1);
 
 #ifdef ACWW_VITA_PERF_LOG
-        if (++s_prof_frames >= 120) {
-            double inv = 1.0 / (120.0 * 1e6);
-            double tot = (double)s_acc_tot_ns * inv;
-            double w2d_ms = (double)g_vita_perf_wait2d_ns * inv;
-            double wgl_ms = (double)g_vita_perf_waitgl_ns * inv;
-            double snd_ms = (double)g_vita_perf_snd7_ns * inv;
-            double vr_ms = (double)g_vita_perf_vram_ns * inv;
-            double pre2d_ms = (double)g_vita_perf_gpu2d_ns * inv;
-            double g3d_ms = (double)g_vita_perf_geom3d_ns * inv;
-            double r3d_ms = (double)__atomic_exchange_n(&g_render_acc_3d_ns, 0, __ATOMIC_RELAXED) * inv;
-            double rblit_ms = (double)__atomic_exchange_n(&g_render_acc_blit_ns, 0, __ATOMIC_RELAXED) * inv;
-            double rsw_ms = (double)__atomic_exchange_n(&g_render_acc_swap_ns, 0, __ATOMIC_RELAXED) * inv;
-            double game_only = tot - (snd_ms + vr_ms + pre2d_ms + w2d_ms + wgl_ms + g3d_ms);
-            double max_ms = (double)s_max_frame_ns / 1e6;
-            char buf[320];
-            snprintf(buf, sizeof(buf),
-                     "[perf] fps=%.1f tot=%.2fms max=%.1fms (game=%.2f vram=%.2f pre2d=%.2f w2d=%.2f wgl=%.2f geom=%.2f snd=%.2f | r3d=%.2f rblit=%.2f rsw=%.2f)",
-                     tot > 0.0 ? 1000.0 / tot : 0.0, tot, max_ms, game_only, vr_ms, pre2d_ms, w2d_ms, wgl_ms, g3d_ms, snd_ms, r3d_ms, rblit_ms, rsw_ms);
-            host_boot_log(buf);
-            fprintf(stderr, "%s\n", buf);
-            { extern void gpu3d_vita_log_dl_stats(void); gpu3d_vita_log_dl_stats(); }
-            uint32_t r2a = g_vita_2d_rendered[0], s2a = g_vita_2d_skipped[0];
-            uint32_t r2b = g_vita_2d_rendered[1], s2b = g_vita_2d_skipped[1];
-            g_vita_2d_rendered[0] = g_vita_2d_skipped[0] = 0;
-            g_vita_2d_rendered[1] = g_vita_2d_skipped[1] = 0;
-            uint32_t reb = __atomic_exchange_n(&g_vita_3d_rebuilds, 0, __ATOMIC_RELAXED);
-            uint32_t rep = __atomic_exchange_n(&g_vita_3d_replays, 0, __ATOMIC_RELAXED);
-            uint32_t aund = __atomic_exchange_n(&g_vita_audio_underruns, 0, __ATOMIC_RELAXED);
-            uint32_t aout = __atomic_exchange_n(&g_vita_audio_out_frames, 0, __ATOMIC_RELAXED);
-            uint32_t pfb = __atomic_exchange_n(&g_vita_audio_pump_fb, 0, __ATOMIC_RELAXED);
-            extern uint64_t g_vita_snd7_mix_ns;
-            extern uint32_t g_vita_snd7_frames;
-            extern uint32_t g_vita_snd7_ticks;
-            extern uint32_t g_vita_snd7_alarms;
-            uint64_t smix_ns = __atomic_exchange_n(&g_vita_snd7_mix_ns, 0, __ATOMIC_RELAXED);
-            uint32_t sfrm = __atomic_exchange_n(&g_vita_snd7_frames, 0, __ATOMIC_RELAXED);
-            uint32_t stks = __atomic_exchange_n(&g_vita_snd7_ticks, 0, __ATOMIC_RELAXED);
-            uint32_t salm = __atomic_exchange_n(&g_vita_snd7_alarms, 0, __ATOMIC_RELAXED);
-            uint32_t snd_q = __atomic_load_n(&shm->audio_write, __ATOMIC_ACQUIRE) - __atomic_load_n(&shm->audio_read, __ATOMIC_ACQUIRE);
-            double smix_ms_per_s = sfrm ? ((double)smix_ns / 1e6) * ((double)ACWW_AUDIO_RATE / (double)sfrm) : 0.0;
-            double win_s = (double)s_acc_tot_ns / 1e9;
-            double out_hz = win_s > 0.0 ? (double)aout / win_s : 0.0;
-            double mix_hz = win_s > 0.0 ? (double)sfrm / win_s : 0.0;
-            double seq_hz = win_s > 0.0 ? (double)stks / win_s : 0.0;
-            double g3b_ms = (double)g_vita_perf_geom_blk_ns * inv;
-            double g3r_ms = (double)g_vita_perf_geom_reg_ns * inv;
-            double g3f_ms = (double)g_vita_perf_geom_frm_ns * inv;
-            extern uint32_t g_vita_spu_clips;
-            extern uint32_t g_vita_cap_clips;
-            extern volatile uint32_t g_vita_tex_uploads;
-            uint32_t sclip = __atomic_exchange_n(&g_vita_spu_clips, 0, __ATOMIC_RELAXED);
-            uint32_t cclip = __atomic_exchange_n(&g_vita_cap_clips, 0, __ATOMIC_RELAXED);
-            uint32_t tup = __atomic_exchange_n(&g_vita_tex_uploads, 0, __ATOMIC_RELAXED);
-            char s1buf[320];
-            snprintf(s1buf, sizeof(s1buf),
-                     "[s1] 2d=A:%u/%u B:%u/%u 3d=reb:%u/rep:%u aud_und=%u snd_q=%u snd_mix=%.1fms/s out=%.0f mix=%.0f seq=%.0f alm=%u fb=%u aclip=%u/%u g3=b:%.2f/r:%.2f/f:%.2f tex_up=%u",
-                     r2a, s2a, r2b, s2b, reb, rep, aund, snd_q, smix_ms_per_s, out_hz, mix_hz, seq_hz, salm, pfb, sclip, cclip, g3b_ms, g3r_ms, g3f_ms, tup);
-            host_boot_log(s1buf);
-            fprintf(stderr, "%s\n", s1buf);
-            s_acc_tot_ns = 0;
-            s_max_frame_ns = 0;
-            g_vita_perf_snd7_ns = g_vita_perf_vram_ns = g_vita_perf_gpu2d_ns = g_vita_perf_wait2d_ns = g_vita_perf_waitgl_ns = g_vita_perf_geom3d_ns = 0;
-            g_vita_perf_geom_blk_ns = g_vita_perf_geom_reg_ns = g_vita_perf_geom_frm_ns = 0;
-            s_prof_frames = 0;
-        }
+        vita_perf_on_frame(gs.scene_id, gs.is_outdoor);
 #endif
         return;
     }
@@ -1751,6 +1778,9 @@ void frontend_backend_frame(AcwwShm *shm) {
 }
 
 void frontend_backend_close(void) {
+#ifdef ACWW_VITA_PERF_LOG
+    vita_perf_shutdown();
+#endif
     extern void pxi7_save_flush_sync(int shutdown);
     pxi7_save_flush_sync(1);
     extern void snd7_vita_shutdown(void);

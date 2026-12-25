@@ -133,7 +133,7 @@ static int at_end(int ch) {
     return 0;
 }
 
-static void next_sample(int ch) {
+static inline void next_sample(int ch) {
     SpuChannelRegs *r = &spu_ch[ch];
     ChState *s = &sCh[ch];
     u32 loop_bytes = (u32)r->pnt * 4, total_bytes = loop_bytes + r->len * 4;
@@ -288,35 +288,63 @@ static void mix_block_vita(s16 *out, u32 n) {
         const u32 period = VITA_TMR_LIMIT - reload;
         const float inv_period = period > 0 ? (1.0f / (float)period) : 0.0f;
 
+        u32 timer = s->timer;
+        float last_l = s->last_l;
+        float last_r = s->last_r;
         u32 stopped_at = n;
-        for (u32 i = 0; i < n; i++) {
-            s->timer += VITA_TIMER_STEP;
-            while (s->timer >= VITA_TMR_LIMIT) {
-                s->timer = reload + (s->timer - VITA_TMR_LIMIT);
-                next_sample(ch);
-                if (!(r->cnt & 0x80000000u)) break;
-            }
-            if (!(r->cnt & 0x80000000u)) {
-                stopped_at = i;
-                break;
-            }
 
-            float smp;
-            if (fmt < 3) {
-                float t = (s->timer > reload) ? (float)(s->timer - reload) * inv_period : 0.0f;
+        if (fmt < 3) {
+            for (u32 i = 0; i < n; i++) {
+                timer += VITA_TIMER_STEP;
+                if (timer >= VITA_TMR_LIMIT) {
+                    s->timer = timer;
+                    do {
+                        timer = reload + (timer - VITA_TMR_LIMIT);
+                        next_sample(ch);
+                        if (!(r->cnt & 0x80000000u)) break;
+                    } while (timer >= VITA_TMR_LIMIT);
+                    if (!(r->cnt & 0x80000000u)) {
+                        stopped_at = i;
+                        break;
+                    }
+                }
+                float t = (timer > reload) ? (float)(timer - reload) * inv_period : 0.0f;
                 if (t > 1.0f) t = 1.0f;
-                smp = ((s->c3 * t + s->c2) * t + s->c1) * t + s->c0;
-            } else {
-                smp = (float)s->cur;
+                float smp = ((s->c3 * t + s->c2) * t + s->c1) * t + s->c0;
+                float vl = smp * gain_l;
+                float vr = smp * gain_r;
+                acc_l[i] += vl;
+                acc_r[i] += vr;
+                last_l = vl;
+                last_r = vr;
             }
-
-            float vl = smp * gain_l;
-            float vr = smp * gain_r;
-            acc_l[i] += vl;
-            acc_r[i] += vr;
-            s->last_l = vl;
-            s->last_r = vr;
+        } else {
+            for (u32 i = 0; i < n; i++) {
+                timer += VITA_TIMER_STEP;
+                if (timer >= VITA_TMR_LIMIT) {
+                    s->timer = timer;
+                    do {
+                        timer = reload + (timer - VITA_TMR_LIMIT);
+                        next_sample(ch);
+                        if (!(r->cnt & 0x80000000u)) break;
+                    } while (timer >= VITA_TMR_LIMIT);
+                    if (!(r->cnt & 0x80000000u)) {
+                        stopped_at = i;
+                        break;
+                    }
+                }
+                float smp = (float)s->cur;
+                float vl = smp * gain_l;
+                float vr = smp * gain_r;
+                acc_l[i] += vl;
+                acc_r[i] += vr;
+                last_l = vl;
+                last_r = vr;
+            }
         }
+        s->timer = timer;
+        s->last_l = last_l;
+        s->last_r = last_r;
 
         if (stopped_at < n && s->declick_rem > 0) {
             for (u32 i = stopped_at; i < n && s->declick_rem > 0; i++) {
@@ -335,6 +363,11 @@ static void mix_block_vita(s16 *out, u32 n) {
     const float a1 = 0.69973808f, a2 = 0.25949518f;
     const float master_gain = 1.45f;
 
+    float dcXL = sDcXL, dcYL = sDcYL;
+    float dcXR = sDcXR, dcYR = sDcYR;
+    float lp1L = sLp1L, lp2L = sLp2L;
+    float lp1R = sLp1R, lp2R = sLp2R;
+
     for (u32 i = 0; i < n; i++) {
         float l = acc_l[i] * mv_scale;
         float r = acc_r[i] * mv_scale;
@@ -344,26 +377,30 @@ static void mix_block_vita(s16 *out, u32 n) {
             r = m;
         }
 
-        float dcl = l - sDcXL + 0.9976f * sDcYL;
-        sDcXL = l;
-        sDcYL = dcl;
-        float dcr = r - sDcXR + 0.9976f * sDcYR;
-        sDcXR = r;
-        sDcYR = dcr;
+        float dcl = l - dcXL + 0.9976f * dcYL;
+        dcXL = l;
+        dcYL = dcl;
+        float dcr = r - dcXR + 0.9976f * dcYR;
+        dcXR = r;
+        dcYR = dcr;
 
-        float lpl = b0 * dcl + sLp1L;
-        sLp1L = b1 * dcl - a1 * lpl + sLp2L;
-        sLp2L = b2 * dcl - a2 * lpl;
+        float lpl = b0 * dcl + lp1L;
+        lp1L = b1 * dcl - a1 * lpl + lp2L;
+        lp2L = b2 * dcl - a2 * lpl;
 
-        float lpr = b0 * dcr + sLp1R;
-        sLp1R = b1 * dcr - a1 * lpr + sLp2R;
-        sLp2R = b2 * dcr - a2 * lpr;
+        float lpr = b0 * dcr + lp1R;
+        lp1R = b1 * dcr - a1 * lpr + lp2R;
+        lp2R = b2 * dcr - a2 * lpr;
 
         float sl = vita_soft_limit(lpl * master_gain) * 32767.0f;
         float sr = vita_soft_limit(lpr * master_gain) * 32767.0f;
         out[2 * i] = (s16)(sl >= 0.0f ? sl + 0.5f : sl - 0.5f);
         out[2 * i + 1] = (s16)(sr >= 0.0f ? sr + 0.5f : sr - 0.5f);
     }
+    sDcXL = dcXL; sDcYL = dcYL;
+    sDcXR = dcXR; sDcYR = dcYR;
+    sLp1L = lp1L; sLp2L = lp2L;
+    sLp1R = lp1R; sLp2R = lp2R;
 }
 
 void spu_mix_until(u64 cycles) {

@@ -306,6 +306,37 @@ static BOOL LangFileIDAbs(FSFileID *id, const char *path) {
                 case 16: shop = "3"; break;
             }
         }
+        if (*p == '/' && p > num && bld == 30) {
+            const char *fname = p + 1;
+            int flen = (int)strlen(fname);
+            const char *cat = 0;
+            const char *ext = 0;
+            if (flen == 10 && strcmp(fname, "str30w.arc") == 0) {
+                cat = "a";
+                ext = ".arc";
+            } else if (flen == 15 && strcmp(fname, "str30w_lt.nsbtx") == 0) {
+                cat = "l";
+                ext = "_lt.nsbtx";
+            } else if (flen == 12 && strcmp(fname, "str30w.nsbtx") == 0) {
+                cat = "n";
+                ext = ".nsbtx";
+            }
+            char langChar = 0;
+            switch (sLang[0]) {
+                case 'F': langChar = 'F'; break;
+                case 'G': langChar = 'G'; break;
+                case 'I': langChar = 'I'; break;
+                case 'S': langChar = 'S'; break;
+            }
+            if (cat && ext && langChar) {
+                char rel[128];
+                snprintf(rel, sizeof(rel), "/str/count/%s/obj_cbs0%cw%s", cat, langChar, ext);
+                if (FindInArc(id, prefix, rel, 0, "", 0, 0)) {
+                    cache_store(path, 1, id);
+                    return 1;
+                }
+            }
+        }
         if (shop) {
             const char *fname = p + 1;
             int flen = (int)strlen(fname);
@@ -404,6 +435,9 @@ static BOOL LangFileIDAbs(FSFileID *id, const char *path) {
     // 3. "_<lower>" or "_<LANG>" before '_' or '.' in filename (fontC, a_mes_ttl, icon, etc.)
     char suffix[4] = {'_', sLower[0], sLower[1], sLower[2]};
     char usuffix[4] = {'_', sLang[0], sLang[1], sLang[2]};
+    const char *alias = 0;
+    if (strcmp(sLang, "FRN") == 0) alias = "_fra";
+    else if (strcmp(sLang, "SPN") == 0) alias = "_esp";
     int dot = -1;
     for (int k = slash + 1; k < n && !matched; k++) {
         if (path[k] == '.' && dot < 0) dot = k;
@@ -414,6 +448,9 @@ static BOOL LangFileIDAbs(FSFileID *id, const char *path) {
             } else if (FindInArc(id, prefix, path, k, usuffix, 4, 0)) {
                 matched = 1;
                 rule = "_UPPER";
+            } else if (alias && FindInArc(id, prefix, path, k, alias, 4, 0)) {
+                matched = 1;
+                rule = "_alias";
             }
         }
     }

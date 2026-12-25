@@ -8,6 +8,8 @@ extern "C" {
 #endif
 
 int vita_menu_is_open(void);
+int vita_menu_is_look_open(void);
+void vita_menu_open_look_changer(void);
 void vita_menu_toggle(void);
 void vita_menu_close(void);
 void vita_menu_input(uint32_t buttons, uint32_t newly_pressed, int lx, int ly);

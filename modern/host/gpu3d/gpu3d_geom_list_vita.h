@@ -267,15 +267,6 @@ static int dl_convert(DlEntry *e, const u32 *v, u32 n) {
                 }
             }
         }
-        for (int k = 0; k < 4; k++) {
-            if (lastw[k] >= 0) {
-                u16 owner = b.tv_piece[lastw[k]];
-                if (owner < b.npiece) {
-                    b.piece[owner].cullable = 0;
-                    b.piece[owner].cross_ref = 1;
-                }
-            }
-        }
         e->step = malloc((size_t)b.nstep * sizeof *b.step + 1);
         e->piece = malloc((size_t)b.npiece * sizeof *b.piece + 1);
         if (!e->step || !e->piece) {
@@ -363,7 +354,17 @@ static DlEntry *dl_entry(const u32 *v, u32 n, u32 pre) {
         e->n = n + skip;
         e->pre = (u8)skip;
         e->changed = changed;
+#ifdef ACWW_VITA_PERF_LOG
+        {
+            extern uint64_t vita_perf_now_us(void);
+            extern void vita_perf_add_dl_convert(uint32_t us);
+            uint64_t _dlc_t0 = vita_perf_now_us();
+            e->why = (u8)dl_convert(e, e->words, n + skip);
+            vita_perf_add_dl_convert((uint32_t)(vita_perf_now_us() - _dlc_t0));
+        }
+#else
         e->why = (u8)dl_convert(e, e->words, n + skip);
+#endif
         e->state = e->why ? 1 : 2;
     }
     if (e->state == 1) { sDlWhy[e->why]++; return 0; }

@@ -1,4 +1,7 @@
 #include "ds_div.h"
+#ifdef __vita__
+#include "../../modern/host/vita_config.h"
+#endif
 #include "host_labels.h"
 #include "town/TownBlockMap.h"
 #include "uptr.h"
@@ -5890,7 +5893,11 @@ extern "C" BOOL SpeciesBits_AllEligibleSet(u32 *bits) {
     s32 i;
     for (i = 0; i < 150; i++) {
         u8 *p = (u8 *)VillagerInfo_Get((u8)i);
+#ifdef __vita__
+        if (p != NULL && vita_qol_move_class((unsigned)i, p[0x4b]) < 2) {
+#else
         if (p != NULL && p[0x4b] < 2) {
+#endif
             if (!SpeciesBits_Test((u8)i, bits)) {
                 return FALSE;
             }
@@ -5926,7 +5933,11 @@ extern "C" s32 SaveVillagers_PickNewSpecies(SaveVillagers *self, u32 idx, s32 fl
     for (i = 0; i < 0x96; i++) {
         if (SpeciesBits_Test(i, bits) == 0) {
             u8 *e = (u8 *)VillagerInfo_Get(i);
+#ifdef __vita__
+            u32 b = vita_qol_move_class((unsigned)i, e[0x4b]);
+#else
             u32 b = e[0x4b];
+#endif
             if (b < 2) {
                 if (flag == 0 || b == 0) {
                     if (e[0x4a] == idx) {

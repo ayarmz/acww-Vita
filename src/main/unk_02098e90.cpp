@@ -1,4 +1,7 @@
 #include "uptr.h"
+#ifdef __vita__
+#include "../../modern/host/vita_config.h"
+#endif
 #include "host_labels.h"
 #include "talk/MsgString33.h"
 #include "talk/MsgString9B.h"
@@ -2049,7 +2052,32 @@ extern "C" void Pocket_SetFoundItem(u16 *a, s32 b) {
     Pocket_SetItem(v, r, b);
 }
 
+#ifdef __vita__
+extern "C" int VitaQol_FindBellStack(u16 *a) {
+    if (!vita_qol_bag_bells(*a)) return -1;
+    if (!vita_config_get_bell_stack() || ((CommManager *)(gCommManager))->isOnline()) return -1;
+    PlayerInventory *inv = (PlayerInventory *)PlayerData_GetCurrent()->getInventory();
+    for (s32 i = 0; i < 15; i++) {
+        u16 v = *inv->getPocket(i);
+        if (vita_qol_bag_bells(v) && inv->getPocketFlags(i) == 0 &&
+            vita_qol_bag_of(vita_qol_bag_bells(v) + vita_qol_bag_bells(*a))) {
+            return i;
+        }
+    }
+    return -1;
+}
+#endif
+
 extern "C" BOOL Pocket_AddFoundItem(u16 *a) {
+#ifdef __vita__
+    s32 k = VitaQol_FindBellStack(a);
+    if (k != -1) {
+        u16 v = *((PlayerInventory *)PlayerData_GetCurrent()->getInventory())->getPocket(k);
+        v = vita_qol_bag_of(vita_qol_bag_bells(v) + vita_qol_bag_bells(*a));
+        Pocket_SetItem(&v, 0, k);
+        return TRUE;
+    }
+#endif
     s32 r = Pocket_FindEmpty();
     if (r == -1) return FALSE;
     if (*a == 0xfff1) return TRUE;

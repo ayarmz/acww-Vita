@@ -8,6 +8,7 @@
 
 #include "host.h"
 #include "plat.h"
+#include "vita_perf.h"
 
 #define ROMCTRL 0x040001a4u
 static const char *sRomPath;  // (host_rom_path: pxi7.c's default save file)
@@ -21,7 +22,8 @@ static u32 sAddr, sLeft, sIsData;
 enum {
     ROM_CACHE_SHIFT = 14,
     ROM_CACHE_BLK = 1u << ROM_CACHE_SHIFT,  // 16 KB
-    ROM_CACHE_SLOTS = 256                   // 4 MB total direct-mapped cache
+    ROM_CACHE_SETS = 512,                   // 512 sets x 2 ways x 16 KB = 16 MB
+    ROM_CACHE_WAYS = 2
 };
 
 static SceUID sRomFd = -1;
@@ -29,7 +31,8 @@ static u8 sRomHeader[0x200];
 static u8 *sRomTab;
 static u32 sRomTabAt, sRomTabEnd;
 static u8 *sRomCache;
-static u32 sRomCacheTag[ROM_CACHE_SLOTS];
+static u32 sRomCacheTag[ROM_CACHE_SETS][ROM_CACHE_WAYS];
+static u8 sRomCacheLru[ROM_CACHE_SETS];     // 1-bit LRU victim way (0 or 1)
 static volatile int sRomLock;
 
 static SceUID sLangFd = -1;
@@ -68,7 +71,13 @@ static void fd_read_locked(SceUID fd, volatile int *lock, u32 fsize, u32 addr, v
     u32 avail = fsize - addr;
     u32 to_read = n < avail ? n : avail;
     while (__atomic_test_and_set(lock, __ATOMIC_ACQUIRE)) {}
+#ifdef ACWW_VITA_PERF_LOG
+    uint64_t _io_t0 = vita_perf_now_us();
+#endif
     u32 got = sce_pread_all(fd, out, to_read, addr);
+#ifdef ACWW_VITA_PERF_LOG
+    vita_perf_add_io((uint32_t)(vita_perf_now_us() - _io_t0), got);
+#endif
     __atomic_clear(lock, __ATOMIC_RELEASE);
     if (got < n) memset(out + got, 0xff, n - got);
 }
@@ -97,18 +106,36 @@ static void rom_read_bytes(u32 addr, void *dst, u32 n) {
         u32 cur = addr;
         while (rem > 0) {
             u32 blk = cur >> ROM_CACHE_SHIFT;
-            u32 slot = blk & (ROM_CACHE_SLOTS - 1u);
+            u32 set = blk & (ROM_CACHE_SETS - 1u);
             u32 off = cur & (ROM_CACHE_BLK - 1u);
             u32 chunk = ROM_CACHE_BLK - off;
             if (chunk > rem) chunk = rem;
-            u8 *slot_ptr = sRomCache + ((size_t)slot << ROM_CACHE_SHIFT);
-            if (sRomCacheTag[slot] != blk) {
+            u32 way;
+            u8 *slot_ptr;
+            if (sRomCacheTag[set][0] == blk) {
+                way = 0;
+                sRomCacheLru[set] = 1;
+                slot_ptr = sRomCache + (((size_t)set * ROM_CACHE_WAYS) << ROM_CACHE_SHIFT);
+            } else if (sRomCacheTag[set][1] == blk) {
+                way = 1;
+                sRomCacheLru[set] = 0;
+                slot_ptr = sRomCache + (((size_t)set * ROM_CACHE_WAYS + 1u) << ROM_CACHE_SHIFT);
+            } else {
+                way = sRomCacheLru[set];
+                sRomCacheLru[set] = (u8)(way ^ 1u);
+                slot_ptr = sRomCache + (((size_t)set * ROM_CACHE_WAYS + way) << ROM_CACHE_SHIFT);
                 u32 blk_off = blk << ROM_CACHE_SHIFT;
                 u32 blk_len = (blk_off < sRomSize) ? (sRomSize - blk_off) : 0;
                 if (blk_len > ROM_CACHE_BLK) blk_len = ROM_CACHE_BLK;
+#ifdef ACWW_VITA_PERF_LOG
+                uint64_t _io_t0 = vita_perf_now_us();
+#endif
                 u32 got = blk_len ? sce_pread_all(sRomFd, slot_ptr, blk_len, blk_off) : 0;
+#ifdef ACWW_VITA_PERF_LOG
+                if (blk_len) vita_perf_add_io((uint32_t)(vita_perf_now_us() - _io_t0), got);
+#endif
                 if (got < ROM_CACHE_BLK) memset(slot_ptr + got, 0xff, ROM_CACHE_BLK - got);
-                sRomCacheTag[slot] = blk;
+                sRomCacheTag[set][way] = blk;
             }
             memcpy(out, slot_ptr + off, chunk);
             cur += chunk;
@@ -204,8 +231,9 @@ void card_init(const char *path) {
         }
     }
 
-    sRomCache = malloc((size_t)ROM_CACHE_SLOTS * ROM_CACHE_BLK);
+    sRomCache = malloc((size_t)ROM_CACHE_SETS * ROM_CACHE_WAYS * ROM_CACHE_BLK);
     memset(sRomCacheTag, 0xff, sizeof(sRomCacheTag));
+    memset(sRomCacheLru, 0, sizeof(sRomCacheLru));
 
     if (memcmp(sRomHeader + 0x0c, "ADMP", 4) == 0) {
         sLangMode = 1;

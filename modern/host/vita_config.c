@@ -16,6 +16,7 @@ static VitaConfig g_cfg;
 static volatile uint32_t g_cfg_seq = 0;
 static volatile int g_cfg_loaded = 0;
 static volatile int g_boot_ds_lang = -1;
+static volatile int g_boot_msaa_mode = -1;
 static int64_t g_boot_rtc_offset = 0;
 static volatile int g_boot_rtc_ready = 0;
 
@@ -32,9 +33,22 @@ void vita_config_defaults(VitaConfig *cfg) {
     cfg->sky_pivot_lift = 0;
     cfg->invert_cam_y = 0;
     cfg->interp_60fps = 1;
+    cfg->msaa_mode = VITA_MSAA_OFF;
     cfg->show_fps = 0;
     cfg->menu_lang = 0;        // Deutsch
     cfg->ds_firmware_lang = 1; // English (USA ROM default)
+    cfg->design_enhancements = 1;
+    cfg->phone_look_changer = 1;
+    cfg->qol_tool_shake = 1;
+    cfg->qol_nook_solo = 1;
+    cfg->qol_museum_bulk = 1;
+    cfg->qol_no_resetti = 0;
+    cfg->qol_bell_stack = 0;
+    cfg->qol_monkeys = 1;
+    cfg->qol_pattern_alpha = 0;
+    cfg->qol_outdoor_ftr = 0;
+    cfg->qol_sling_sky = 1;
+    cfg->qol_museum_hint = 1;
     cfg->rtc_offset_seconds = 0;
 }
 
@@ -44,9 +58,22 @@ static void cfg_clamp(VitaConfig *cfg) {
     cfg->sky_pivot_lift = cfg->sky_pivot_lift ? 1 : 0;
     cfg->invert_cam_y = cfg->invert_cam_y ? 1 : 0;
     cfg->interp_60fps = cfg->interp_60fps ? 1 : 0;
+    cfg->msaa_mode = clamp_i(cfg->msaa_mode, 0, VITA_MSAA_COUNT - 1);
     cfg->show_fps = cfg->show_fps ? 1 : 0;
     cfg->menu_lang = clamp_i(cfg->menu_lang, 0, 1);
     cfg->ds_firmware_lang = clamp_i(cfg->ds_firmware_lang, 1, 5);
+    cfg->design_enhancements = cfg->design_enhancements ? 1 : 0;
+    cfg->phone_look_changer = cfg->phone_look_changer ? 1 : 0;
+    cfg->qol_tool_shake = cfg->qol_tool_shake ? 1 : 0;
+    cfg->qol_nook_solo = cfg->qol_nook_solo ? 1 : 0;
+    cfg->qol_museum_bulk = cfg->qol_museum_bulk ? 1 : 0;
+    cfg->qol_no_resetti = cfg->qol_no_resetti ? 1 : 0;
+    cfg->qol_bell_stack = cfg->qol_bell_stack ? 1 : 0;
+    cfg->qol_monkeys = cfg->qol_monkeys ? 1 : 0;
+    cfg->qol_pattern_alpha = cfg->qol_pattern_alpha ? 1 : 0;
+    cfg->qol_outdoor_ftr = cfg->qol_outdoor_ftr ? 1 : 0;
+    cfg->qol_sling_sky = cfg->qol_sling_sky ? 1 : 0;
+    cfg->qol_museum_hint = cfg->qol_museum_hint ? 1 : 0;
     if (cfg->rtc_offset_seconds < -3155760000LL) cfg->rtc_offset_seconds = -3155760000LL;
     if (cfg->rtc_offset_seconds > 3155760000LL) cfg->rtc_offset_seconds = 3155760000LL;
 }
@@ -118,9 +145,22 @@ void vita_config_load(void) {
                         else if (strcmp(k, "sky_pivot_lift") == 0) cfg.sky_pivot_lift = val;
                         else if (strcmp(k, "invert_cam_y") == 0) cfg.invert_cam_y = val;
                         else if (strcmp(k, "interp_60fps") == 0) cfg.interp_60fps = val;
+                        else if (strcmp(k, "msaa_mode") == 0) cfg.msaa_mode = val;
                         else if (strcmp(k, "show_fps") == 0) cfg.show_fps = val;
                         else if (strcmp(k, "menu_lang") == 0) cfg.menu_lang = val;
                         else if (strcmp(k, "ds_firmware_lang") == 0) { cfg.ds_firmware_lang = val; has_ds_lang = 1; }
+                        else if (strcmp(k, "design_enhancements") == 0) cfg.design_enhancements = val;
+                        else if (strcmp(k, "phone_look_changer") == 0) cfg.phone_look_changer = val;
+                        else if (strcmp(k, "qol_tool_shake") == 0) cfg.qol_tool_shake = val;
+                        else if (strcmp(k, "qol_nook_solo") == 0) cfg.qol_nook_solo = val;
+                        else if (strcmp(k, "qol_museum_bulk") == 0) cfg.qol_museum_bulk = val;
+                        else if (strcmp(k, "qol_no_resetti") == 0) cfg.qol_no_resetti = val;
+                        else if (strcmp(k, "qol_bell_stack") == 0) cfg.qol_bell_stack = val;
+                        else if (strcmp(k, "qol_monkeys") == 0) cfg.qol_monkeys = val;
+                        else if (strcmp(k, "qol_pattern_alpha") == 0) cfg.qol_pattern_alpha = val;
+                        else if (strcmp(k, "qol_outdoor_ftr") == 0) cfg.qol_outdoor_ftr = val;
+                        else if (strcmp(k, "qol_sling_sky") == 0) cfg.qol_sling_sky = val;
+                        else if (strcmp(k, "qol_museum_hint") == 0) cfg.qol_museum_hint = val;
                         else if (strcmp(k, "rtc_offset_seconds") == 0) cfg.rtc_offset_seconds = (int64_t)strtoll(v, NULL, 10);
                     }
                 }
@@ -153,6 +193,11 @@ void vita_config_load(void) {
         vita_config_get(&cur);
         __atomic_store_n(&g_boot_ds_lang, cur.ds_firmware_lang, __ATOMIC_RELEASE);
     }
+    if (__atomic_load_n(&g_boot_msaa_mode, __ATOMIC_ACQUIRE) < 0) {
+        VitaConfig cur;
+        vita_config_get(&cur);
+        __atomic_store_n(&g_boot_msaa_mode, cur.msaa_mode, __ATOMIC_RELEASE);
+    }
     if (!__atomic_load_n(&g_boot_rtc_ready, __ATOMIC_ACQUIRE)) {
         VitaConfig cur;
         vita_config_get(&cur);
@@ -171,7 +216,7 @@ void vita_config_save(void) {
     SceUID fd = sceIoOpen(VITA_CONFIG_PATH, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0777);
     if (fd < 0) return;
 
-    char buf[1024];
+    char buf[2048];
     int n = snprintf(buf, sizeof(buf),
         "# Animal Crossing: Wild World - PS Vita Port Config\n"
         "layout_mode=%d\n"
@@ -179,18 +224,44 @@ void vita_config_save(void) {
         "sky_pivot_lift=%d\n"
         "invert_cam_y=%d\n"
         "interp_60fps=%d\n"
+        "msaa_mode=%d\n"
         "show_fps=%d\n"
         "menu_lang=%d\n"
         "ds_firmware_lang=%d\n"
+        "design_enhancements=%d\n"
+        "phone_look_changer=%d\n"
+        "qol_tool_shake=%d\n"
+        "qol_nook_solo=%d\n"
+        "qol_museum_bulk=%d\n"
+        "qol_no_resetti=%d\n"
+        "qol_bell_stack=%d\n"
+        "qol_monkeys=%d\n"
+        "qol_pattern_alpha=%d\n"
+        "qol_outdoor_ftr=%d\n"
+        "qol_sling_sky=%d\n"
+        "qol_museum_hint=%d\n"
         "rtc_offset_seconds=%lld\n",
         cfg.layout_mode,
         cfg.control_scheme,
         cfg.sky_pivot_lift,
         cfg.invert_cam_y,
         cfg.interp_60fps,
+        cfg.msaa_mode,
         cfg.show_fps,
         cfg.menu_lang,
         cfg.ds_firmware_lang,
+        cfg.design_enhancements,
+        cfg.phone_look_changer,
+        cfg.qol_tool_shake,
+        cfg.qol_nook_solo,
+        cfg.qol_museum_bulk,
+        cfg.qol_no_resetti,
+        cfg.qol_bell_stack,
+        cfg.qol_monkeys,
+        cfg.qol_pattern_alpha,
+        cfg.qol_outdoor_ftr,
+        cfg.qol_sling_sky,
+        cfg.qol_museum_hint,
         (long long)cfg.rtc_offset_seconds);
     if (n > 0) {
         sceIoWrite(fd, buf, (SceSize)n);
@@ -198,22 +269,39 @@ void vita_config_save(void) {
     sceIoClose(fd);
 }
 
+static inline void cfg_ensure_loaded(void) {
+    if (__builtin_expect(!__atomic_load_n(&g_cfg_loaded, __ATOMIC_ACQUIRE), 0)) {
+        vita_config_load();
+    }
+}
+
 int vita_config_get_interp(void) {
-    VitaConfig cfg;
-    vita_config_get(&cfg);
-    return cfg.interp_60fps;
+    cfg_ensure_loaded();
+    return __atomic_load_n(&g_cfg.interp_60fps, __ATOMIC_RELAXED);
+}
+
+int vita_config_get_msaa(void) {
+    cfg_ensure_loaded();
+    return __atomic_load_n(&g_cfg.msaa_mode, __ATOMIC_RELAXED);
+}
+
+int vita_config_get_boot_msaa(void) {
+    cfg_ensure_loaded();
+    int m = __atomic_load_n(&g_boot_msaa_mode, __ATOMIC_ACQUIRE);
+    return (m >= 0 && m < VITA_MSAA_COUNT) ? m : VITA_MSAA_OFF;
+}
+
+int vita_config_msaa_needs_restart(void) {
+    return vita_config_get_msaa() != vita_config_get_boot_msaa();
 }
 
 int vita_config_get_ds_lang(void) {
-    VitaConfig cfg;
-    vita_config_get(&cfg);
-    return cfg.ds_firmware_lang;
+    cfg_ensure_loaded();
+    return __atomic_load_n(&g_cfg.ds_firmware_lang, __ATOMIC_RELAXED);
 }
 
 int vita_config_get_boot_ds_lang(void) {
-    if (!__atomic_load_n(&g_cfg_loaded, __ATOMIC_ACQUIRE)) {
-        vita_config_load();
-    }
+    cfg_ensure_loaded();
     int lang = __atomic_load_n(&g_boot_ds_lang, __ATOMIC_ACQUIRE);
     return (lang >= 1 && lang <= 5) ? lang : 1;
 }
@@ -235,15 +323,73 @@ int vita_config_lang_needs_restart(void) {
 }
 
 int vita_config_get_sky_pivot_lift(void) {
-    VitaConfig cfg;
-    vita_config_get(&cfg);
-    return cfg.sky_pivot_lift;
+    cfg_ensure_loaded();
+    return __atomic_load_n(&g_cfg.sky_pivot_lift, __ATOMIC_RELAXED);
 }
 
 int vita_config_is_single_screen(void) {
-    VitaConfig cfg;
-    vita_config_get(&cfg);
-    return cfg.layout_mode != VITA_DISP_SIDE_BY_SIDE;
+    cfg_ensure_loaded();
+    return __atomic_load_n(&g_cfg.layout_mode, __ATOMIC_RELAXED) != VITA_DISP_SIDE_BY_SIDE;
+}
+
+int vita_config_get_design_enhancements(void) {
+    cfg_ensure_loaded();
+    return __atomic_load_n(&g_cfg.design_enhancements, __ATOMIC_RELAXED);
+}
+
+int vita_config_get_phone_look_changer(void) {
+    cfg_ensure_loaded();
+    return __atomic_load_n(&g_cfg.phone_look_changer, __ATOMIC_RELAXED);
+}
+
+int vita_config_get_tool_shake(void) {
+    cfg_ensure_loaded();
+    return __atomic_load_n(&g_cfg.qol_tool_shake, __ATOMIC_RELAXED);
+}
+
+int vita_config_get_nook_solo(void) {
+    cfg_ensure_loaded();
+    return __atomic_load_n(&g_cfg.qol_nook_solo, __ATOMIC_RELAXED);
+}
+
+int vita_config_get_museum_bulk(void) {
+    cfg_ensure_loaded();
+    return __atomic_load_n(&g_cfg.qol_museum_bulk, __ATOMIC_RELAXED);
+}
+
+int vita_config_get_no_resetti(void) {
+    cfg_ensure_loaded();
+    return __atomic_load_n(&g_cfg.qol_no_resetti, __ATOMIC_RELAXED);
+}
+
+int vita_config_get_bell_stack(void) {
+    cfg_ensure_loaded();
+    return __atomic_load_n(&g_cfg.qol_bell_stack, __ATOMIC_RELAXED);
+}
+
+int vita_config_get_monkeys(void) {
+    cfg_ensure_loaded();
+    return __atomic_load_n(&g_cfg.qol_monkeys, __ATOMIC_RELAXED);
+}
+
+int vita_config_get_pattern_alpha(void) {
+    cfg_ensure_loaded();
+    return __atomic_load_n(&g_cfg.qol_pattern_alpha, __ATOMIC_RELAXED);
+}
+
+int vita_config_get_outdoor_ftr(void) {
+    cfg_ensure_loaded();
+    return __atomic_load_n(&g_cfg.qol_outdoor_ftr, __ATOMIC_RELAXED);
+}
+
+int vita_config_get_sling_sky(void) {
+    cfg_ensure_loaded();
+    return __atomic_load_n(&g_cfg.qol_sling_sky, __ATOMIC_RELAXED);
+}
+
+int vita_config_get_museum_hint(void) {
+    cfg_ensure_loaded();
+    return __atomic_load_n(&g_cfg.qol_museum_hint, __ATOMIC_RELAXED);
 }
 
 int64_t vita_config_get_rtc_offset(void) {

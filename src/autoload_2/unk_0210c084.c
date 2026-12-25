@@ -602,13 +602,6 @@ u32 StartSeq(void *handle, s32 player, s32 bank, s32 prio, SeqRec *rec, u32 seqN
             NNSi_SndPlayerFreeSeqPlayer(seq);
             return 0;
         }
-        if (sVitaBgmLogCount < 16) {
-            sVitaBgmLogCount++;
-            char msg[128];
-            snprintf(msg, sizeof(msg), "[snd] StartSeq(%u) OK p=%d b=%d heap=%p vol=%u",
-                     (unsigned)seqNo, (int)player, (int)bank, heap, (unsigned)rec->vol);
-            host_boot_log(msg);
-        }
     }
 #else
     if (NNSi_SndArcLoadBank(bank, 6, heap, 0, &bankData) != 0) {
@@ -635,15 +628,6 @@ u32 StartSeqArc(void *handle, s32 player, s32 bank, s32 prio, SeqRec *rec, u8 *d
     void *bankData;
     seq = NNSi_SndPlayerAllocSeqPlayer(handle, player, prio);
     if (seq == 0) {
-#ifdef __vita__
-        if (sVitaAllocErrCount < 8) {
-            sVitaAllocErrCount++;
-            char msg[128];
-            snprintf(msg, sizeof(msg), "[snd] StartSeqArc(%u,%u) AllocSeqPlayer(p=%d prio=%d) FAILED",
-                     (unsigned)arcNo, (unsigned)idx, (int)player, (int)prio);
-            host_boot_log(msg);
-        }
-#endif
         return 0;
     }
     heap = NNSi_SndPlayerAllocHeap(player, seq);

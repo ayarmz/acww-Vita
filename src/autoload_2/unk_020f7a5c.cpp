@@ -34,9 +34,24 @@ struct Hr {
     Hd *p;
 };
 
+#ifdef __vita__
+static u64 sVitaTownTempoStorage[(sizeof(BgmTempoTracker) + 7) / 8];
+static BgmTempoTracker *sVitaTownTempoPtr = NULL;
+static u32 sVitaTownBeatFrame = 0;
+extern "C" void Vita_TownTempo_Init(void);
+#endif
+
 // the tempo follower of the current scene sound setup (gSndMgr.scene: SndScene10::tempo, or SndScene41::beatSync's base,
 // at the same place)
 static inline BgmTempoTracker *SceneTempo() {
+#ifdef __vita__
+    if (gSndMgr.scene != NULL && gSndMgr.scene->id != 10 && gSndMgr.scene->id != 41) {
+        if (sVitaTownTempoPtr == NULL) {
+            Vita_TownTempo_Init();
+        }
+        return sVitaTownTempoPtr;
+    }
+#endif
     return &((SndScene10 *)gSndMgr.scene)->tempo;
 }
 
@@ -347,6 +362,47 @@ void BgmTempoTracker::syncTempo() {
     h14 = buf[3];
     w4 = FX_Div(0x258000, (s32)h14 << 12);
 }
+
+#ifdef __vita__
+extern "C" void Vita_TownTempo_Init(void) {
+    if (sVitaTownTempoPtr == NULL) {
+        sVitaTownTempoPtr = new (sVitaTownTempoStorage) BgmTempoTracker();
+    }
+    sVitaTownBeatFrame = 0;
+    sVitaTownTempoPtr->w4 = 0x5000;
+    sVitaTownTempoPtr->c8 = 0;
+    sVitaTownTempoPtr->c9 = 0;
+    sVitaTownTempoPtr->c10 = 0;
+    sVitaTownTempoPtr->c11 = -1;
+    sVitaTownTempoPtr->c12 = -1;
+    sVitaTownTempoPtr->h14 = 120;
+    sVitaTownTempoPtr->c16 = -1;
+    sVitaTownTempoPtr->h18 = 0;
+    NNS_SndPlayerWriteGlobalVariable(2, 0);
+    NNS_SndPlayerWriteGlobalVariable(1, 0);
+}
+
+extern "C" void Vita_TownTempo_Update(void) {
+    if (sVitaTownTempoPtr == NULL) {
+        Vita_TownTempo_Init();
+    }
+    BOOL kkPlaying = (gSndBgmHandle.p != NULL && gSndBgmHandle.p->id >= 176 && gSndBgmHandle.p->id <= 245);
+    if (kkPlaying) {
+        sVitaTownTempoPtr->update();
+    } else {
+        sVitaTownBeatFrame++;
+        s16 beat = (s16)((sVitaTownBeatFrame / 30u) & 15u);
+        s16 sub = (s16)(((sVitaTownBeatFrame % 30u) * 24u) / 30u);
+        NNS_SndPlayerWriteGlobalVariable(2, beat);
+        NNS_SndPlayerWriteGlobalVariable(1, sub);
+        sVitaTownTempoPtr->h14 = 120;
+        sVitaTownTempoPtr->h18 = 0;
+        sVitaTownTempoPtr->w4 = 0x5000;
+        sVitaTownTempoPtr->c10 = (beat != sVitaTownTempoPtr->c16);
+        sVitaTownTempoPtr->c16 = beat;
+    }
+}
+#endif
 
 BgmBeatPhase::BgmBeatPhase() {
     trackAnim = -1;

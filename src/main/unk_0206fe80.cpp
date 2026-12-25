@@ -1,4 +1,7 @@
 #include "uptr.h"
+#ifdef __vita__
+#include "../../modern/host/vita_config.h"
+#endif
 #include "host_labels.h"
 #include "types.h"
 #include "sys/ClockDateTime.h"
@@ -133,6 +136,18 @@ BOOL MuseumData::isDonated(u16 *id) {
     if (getDonor(id)) return TRUE;
     return FALSE;
 }
+
+#ifdef __vita__
+// Pockets menu badge: 0 = not a museum item (or option off), 1 = not yet donated, 2 = already donated.
+// Read-only: only looks at the vanilla donation record.
+extern "C" int Vita_MuseumHintForItem(u16 item) {
+    if (!vita_config_get_museum_hint()) return 0;
+    if (item == 0xfff1) return 0;
+    MuseumData *m = (MuseumData *)(gSaveData + 0x15d50);
+    if (!m->getEntry(&item, NULL)) return 0;
+    return m->isDonated(&item) ? 2 : 1;
+}
+#endif
 
 void MuseumData::checkCompletionLetters() {
     if (((SaveData *)(gSaveData))->testFlag(3) == 0) {

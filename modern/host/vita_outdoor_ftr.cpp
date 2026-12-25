@@ -115,6 +115,23 @@ static BOOL covered_by_other(s32 x, s32 z, s32 ax, s32 az, s32 *ox = 0, s32 *oz 
     }
     return FALSE;
 }
+enum { TRACKED_MAX = 512 };
+static BlockMap *sTrackedMap;
+static int sTrackedValid;
+static int sTrackedFull;
+static u16 sTracked[TRACKED_MAX];
+static int sTrackedCount;
+
+static void track_add(s32 x, s32 z) {
+    if (sTrackedFull || x < 0 || z < 0 || x > 255 || z > 255) return;
+    u16 k = key_of(x, z);
+    for (int i = 0; i < sTrackedCount; i++) {
+        if (sTracked[i] == k) return;
+    }
+    if (sTrackedCount < TRACKED_MAX) sTracked[sTrackedCount++] = k;
+    else sTrackedFull = 1;
+}
+
 static void squares(u16 item, s32 x, s32 z, BOOL mark) {
     FtrFp fp;
     u32 n = footprint(&fp, &item);
@@ -122,25 +139,80 @@ static void squares(u16 item, s32 x, s32 z, BOOL mark) {
         FtrTile *t = FtrFootprint_GetTileOffset(&fp, i);
         u16 *q = tile(x + t->x, z + t->z);
         if (!q) continue;
-        if (mark && *q == EMPTY) *q = COVERED;
+        if (mark && *q == EMPTY) { *q = COVERED; track_add(x + t->x, z + t->z); }
         else if (!mark && *q == COVERED && !covered_by_other(x + t->x, z + t->z, x, z)) *q = EMPTY;
     }
 }
 static void rescan(BOOL on) {
     BlockMap *g = gSceneBlockMap;
     if (!g) return;
-    s32 w = g->width * 16, h = g->height * 16;
-    for (s32 z = 0; z < h; z++) {
-        for (s32 x = 0; x < w; x++) {
-            u16 *t = tile(x, z);
-            if (t && *t == COVERED && (!on || !covered_by_other(x, z, -1, -1))) *t = EMPTY;
+    if (g != sTrackedMap || !sTrackedValid || sTrackedFull) {
+        sTrackedCount = 0;
+        sTrackedFull = 0;
+        s32 bw = g->width, bh = g->height;
+        for (s32 bz = 0; bz < bh; bz++) {
+            for (s32 bx = 0; bx < bw; bx++) {
+                u16 *t0 = BlockMap_GetItemPtr(g, bx, bz, 0, 0, 0);
+                if (!t0) continue;
+                u16 *t1 = BlockMap_GetItemPtr(g, bx, bz, 1, 0, 0);
+                u16 *t16 = BlockMap_GetItemPtr(g, bx, bz, 0, 1, 0);
+                u16 *t255 = BlockMap_GetItemPtr(g, bx, bz, 15, 15, 0);
+                if (t1 == t0 + 1 && t16 == t0 + 16 && t255 == t0 + 255) {
+                    for (s32 i = 0; i < 256; i++) {
+                        u16 v = t0[i];
+                        if (v == COVERED || is_ftr(v)) {
+                            track_add((bx << 4) | (i & 15), (bz << 4) | (i >> 4));
+                        }
+                    }
+                } else {
+                    for (s32 ly = 0; ly < 16; ly++) {
+                        for (s32 lx = 0; lx < 16; lx++) {
+                            u16 *t = BlockMap_GetItemPtr(g, bx, bz, lx, ly, 0);
+                            if (t && (*t == COVERED || is_ftr(*t))) {
+                                track_add((bx << 4) | lx, (bz << 4) | ly);
+                            }
+                        }
+                    }
+                }
+            }
         }
+        sTrackedMap = g;
+        sTrackedValid = 1;
     }
-    for (s32 z = 0; on && z < h; z++) {
-        for (s32 x = 0; x < w; x++) {
+    if (sTrackedFull) {
+        s32 w = g->width * 16, h = g->height * 16;
+        for (s32 z = 0; z < h; z++) {
+            for (s32 x = 0; x < w; x++) {
+                u16 *t = tile(x, z);
+                if (t && *t == COVERED && (!on || !covered_by_other(x, z, -1, -1))) *t = EMPTY;
+            }
+        }
+        for (s32 z = 0; on && z < h; z++) {
+            for (s32 x = 0; x < w; x++) {
+                if (solid_ftr(x, z)) squares(*tile(x, z), x, z, TRUE);
+            }
+        }
+        return;
+    }
+    int n = sTrackedCount;
+    for (int i = 0; i < n; i++) {
+        s32 x = sTracked[i] & 0xff, z = sTracked[i] >> 8;
+        u16 *t = tile(x, z);
+        if (t && *t == COVERED && (!on || !covered_by_other(x, z, -1, -1))) *t = EMPTY;
+    }
+    if (on) {
+        for (int i = 0; i < n; i++) {
+            s32 x = sTracked[i] & 0xff, z = sTracked[i] >> 8;
             if (solid_ftr(x, z)) squares(*tile(x, z), x, z, TRUE);
         }
     }
+    int out = 0;
+    for (int i = 0; i < sTrackedCount; i++) {
+        s32 x = sTracked[i] & 0xff, z = sTracked[i] >> 8;
+        u16 *t = tile(x, z);
+        if (t && (*t == COVERED || is_ftr(*t))) sTracked[out++] = sTracked[i];
+    }
+    sTrackedCount = out;
 }
 
 static BOOL piece_on(s32 x, s32 z, s32 *px, s32 *pz) {
@@ -212,6 +284,10 @@ extern "C" void Port_FtrBeginDraw(void *fo) {
 extern "C" void Port_FtrRelease(void) {
     sOwner = 0;
     sScanned = -1;
+    sTrackedMap = 0;
+    sTrackedValid = 0;
+    sTrackedFull = 0;
+    sTrackedCount = 0;
     sLeafActive = 0;
     __builtin_memset(sLeaf, 0, sizeof sLeaf);
 }
@@ -238,6 +314,7 @@ extern "C" const unsigned char *Port_FtrShape(unsigned short *p, int x, int z) {
 extern "C" void Port_FtrSetUnit(int x, int z, unsigned short old, unsigned short item) {
     if (!vita_config_get_outdoor_ftr() || !Scene_InTown() || old == item) return;
     if (is_ftr(old)) squares(old, x, z, FALSE);
+    if (is_ftr(item) || item == COVERED) track_add(x, z);
     if (solid_ftr(x, z)) squares(item, x, z, TRUE);
 }
 

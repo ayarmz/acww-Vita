@@ -33,6 +33,10 @@
 #include "nitro/gxoam.h"
 #include "gfx/PatternTexCache.h"
 #include "proto/autoload_2/unk_020e8558.h"
+#ifdef __vita__
+#include "../../modern/host/vita_port.h"
+#include "../../modern/host/vita_config.h"
+#endif
 
 extern "C" {
 #define gSaveBlancaFace HOST_LABEL(u8 *, gSaveBlancaFace)
@@ -364,7 +368,25 @@ BOOL PatternEditorMenu::onCreate() {
     return TRUE;
 }
 
+#ifdef __vita__
+static void vita_report_design_state(const PatternEditorMenu *m) {
+    VitaDesignState st;
+    st.active = 1;
+    st.cursor_x = (m->cursorMode == 2) ? m->canvasCursorX : m->penX;
+    st.cursor_y = (m->cursorMode == 2) ? m->canvasCursorY : m->penY;
+    st.cursor_mode = m->cursorMode;
+    st.tool = m->tool;
+    st.color = m->color;
+    st.palette_idx = m->paletteIndex;
+    st.confirming = (m->mainState == 1 || m->mainState == 8 || m->transitionState >= 6) ? 1 : 0;
+    vita_port_update_design_state(&st);
+}
+#endif
+
 BOOL PatternEditorMenu::onDelete() {
+#ifdef __vita__
+    vita_port_clear_design_state();
+#endif
     ((MenuLauncher *)ProcBase_GetParent(this))->onChildClosed();
     releaseResources();
     return TRUE;
@@ -420,6 +442,9 @@ BOOL PatternEditorMenu::execTransition() {
     preStateUpdate();
     (this->*tbl[transitionState])();
     postStateUpdate();
+#ifdef __vita__
+    if (phase != 5) vita_report_design_state(this);
+#endif
     return TRUE;
 }extern "C" u32 data_ov123_022958a8[2] = {0x01fc00fc, 0xffff4108};
 
@@ -445,6 +470,9 @@ BOOL PatternEditorMenu::execMain() {
     preInputUpdate();
     runMainState();
     postInputUpdate();
+#ifdef __vita__
+    vita_report_design_state(this);
+#endif
     return TRUE;
 }
 
@@ -519,6 +547,9 @@ void PatternEditorMenu::stateWaitWear() {
 }
 
 void PatternEditorMenu::stateClose() {
+#ifdef __vita__
+    vita_port_clear_design_state();
+#endif
     endScreenDim();
     ((MenuLauncher *)ProcBase_GetParent(this))->setNextRequest(0x44, 1);
     beginSubSlideOut(0xb, 0, 0, 0x30);
@@ -648,7 +679,11 @@ void PatternEditorMenu::initEditor() {
     stopButtonFlash();
     cursorTarget = 0;
     savedCursorTarget = 0;
+#ifdef __vita__
+    cursorMode = vita_config_get_design_enhancements() ? 2 : 0;
+#else
     cursorMode = 0;
+#endif
     resetShapeDrag();
     canvasCursorX = 0x10;
     canvasCursorY = 0x10;
@@ -827,7 +862,20 @@ void PatternEditorMenu::updateCanvasCursor() {
         } else if (!cycleColorByShoulder()) {
             u32 k = gPad[1];
             if (k & 0x400) {
+#ifdef __vita__
+                if (vita_config_get_design_enhancements()) {
+                    static const u8 kTools[11] = { 0, 1, 2, 3, 4, 6, 7, 8, 9, 10, 11 };
+                    int ti = 0;
+                    for (int i = 0; i < 11; i++) {
+                        if (kTools[i] == tool) { ti = i; break; }
+                    }
+                    selectTool(kTools[(ti + 1) % 11]);
+                } else {
+                    toggleGrid();
+                }
+#else
                 toggleGrid();
+#endif
             } else if (k & 8) {
                 hideCursor();
                 askSave();
@@ -1209,6 +1257,9 @@ void PatternEditorMenu::setColor(u8 v)
 {
     color = v;
     colorMarkerX = (v - 1) * 12;
+#ifdef __vita__
+    if (v == 0) colorMarkerX = 15 * 12;
+#endif
 }
 
 void PatternEditorMenu::setPalette(u8 a) {
@@ -2268,20 +2319,40 @@ BOOL PatternEditorMenu::cycleColorByShoulder() {
     u32 t = gPad[1];
     if (t & 0x200) {
         u32 v = color;
+#ifdef __vita__
+        if (v == 1 && vita_config_get_pattern_alpha()) {
+            setColor(0);
+            if (vita_config_get_design_enhancements()) Snd_PlaySe(0x86a);
+            return TRUE;
+        }
+#endif
         if (v > 1) {
             setColor(v - 1);
         } else {
             setColor(0xf);
         }
+#ifdef __vita__
+        if (vita_config_get_design_enhancements()) Snd_PlaySe(0x86a);
+#endif
         return TRUE;
     }
     if (t & 0x100) {
         u32 v = color;
+#ifdef __vita__
+        if (v == 0xf && vita_config_get_pattern_alpha()) {
+            setColor(0);
+            if (vita_config_get_design_enhancements()) Snd_PlaySe(0x86a);
+            return TRUE;
+        }
+#endif
         if (v < 0xf) {
             setColor(v + 1);
         } else {
             setColor(1);
         }
+#ifdef __vita__
+        if (vita_config_get_design_enhancements()) Snd_PlaySe(0x86a);
+#endif
         return TRUE;
     }
     return FALSE;

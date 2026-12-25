@@ -7,6 +7,9 @@
 #include "proto/main/unk_020501d4.h"
 #include "proto/main/unk_02063f3c.h"
 #include "proto/main/unk_0206c768.h"
+#ifdef __vita__
+#include "../../modern/host/vita_port.h"
+#endif
 
 // TU068: 0x020501d4-0x02051218, the text system (fonts, text objects drawn into a tile buffer, string buffers and
 // the scene object that loads the fonts). One original file: __sinit constructs the five fonts and fills the
@@ -1042,5 +1045,36 @@ u16 Text_GetCharSortKey(u32 index) {
     }
     return result;
 }
+
+#ifdef __vita__
+int vita_game_font_ready(void) {
+    return (gFontA.header != NULL && gFontA.glyphs != NULL && gFontA.bitmaps != NULL) ? 1 : 0;
+}
+
+int vita_game_font_get_glyph(uint16_t cp, int *out_w, int *out_cw, int *out_ch,
+                             uint8_t *out_bits, int max_bytes) {
+    if (!vita_game_font_ready()) return 0;
+    s32 gi = GameFont_FindGlyph(&gFontA, (s32)cp);
+    if (gi < 0) return 0;
+    GameFontDesc *f = &gFontA;
+    u32 idx = (u32)gi;
+    if ((idx & 0x80000000u) && f->subFont != NULL) {
+        f = f->subFont;
+        idx &= 0x7fffffffu;
+    }
+    if (!f->header || !f->glyphs || !f->bitmaps || idx >= f->header->glyphCount) return 0;
+    int cw = (int)f->header->cellWidth;
+    int ch = (int)f->header->cellHeight;
+    int w = (int)f->glyphs[idx].width;
+    int sz = (cw * ch) >> 3;
+    if (sz <= 0 || sz > max_bytes) return 0;
+    const u8 *bm = f->bitmaps + (u32)sz * idx;
+    if (out_w) *out_w = w;
+    if (out_cw) *out_cw = cw;
+    if (out_ch) *out_ch = ch;
+    if (out_bits) MI_CpuCopy8(bm, out_bits, (u32)sz);
+    return 1;
+}
+#endif
 
 }

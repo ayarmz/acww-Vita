@@ -22,7 +22,17 @@ s32 SceneId_GetHouseRoom(u32 x);
 s32 SceneId_IsHouseRoom(u32 x);
 u16 Item_MakePlayerHouse(s32 x);
 s32 Scene_GetCurrent();
+#ifdef __vita__
+BOOL Scene_InTown();
+static u16 sVitaTownStereoSong = 0xfff1;
+#endif
 }
+
+#ifdef __vita__
+extern "C" void Vita_ResetTownStereoSong(void) {
+    sVitaTownStereoSong = 0xfff1;
+}
+#endif
 
 
 class EmptyItemId {
@@ -352,6 +362,11 @@ BOOL HouseData::hasRoomFlags() {
 
 extern "C" u16 *HouseRoom_GetCurrentSong()
 {
+#ifdef __vita__
+    if (Scene_InTown()) {
+        return &sVitaTownStereoSong;
+    }
+#endif
     HouseRoom *r = gSaveHouse.getRoomForScene(Scene_GetCurrent());
     if (r != 0) {
         return r->getSong();
@@ -362,6 +377,12 @@ extern "C" u16 *HouseRoom_GetCurrentSong()
 
 extern "C" BOOL HouseRoom_SetSongForScene(s32 a, u16 *p)
 {
+#ifdef __vita__
+    if (Scene_InTown() && a == Scene_GetCurrent()) {
+        sVitaTownStereoSong = p ? *p : 0xfff1;
+        return TRUE;
+    }
+#endif
     HouseRoom *r = gSaveHouse.getRoomForScene(a);
     if (r != 0) {
         r->setSong(p);

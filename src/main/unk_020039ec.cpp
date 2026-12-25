@@ -21,6 +21,9 @@ struct Rb;  // (snd/SndBgmViews.h)
 #include "proto/autoload_2/unk_020f0dec.h"
 #include "snd/SndScenes.h"
 #include "snd/SndPos.h"
+#ifdef __vita__
+#include "../../modern/host/vita_port.h"
+#endif
 
 
 extern Camera *gCamera;
@@ -32,7 +35,7 @@ extern u8 gFieldSceneKind;
 
 SndSceneBase *gSndScene;
 #ifdef __vita__
-u8 gSndHeapBuffer[0x200000];
+u8 gSndHeapBuffer[0x300000];
 #else
 u8 gSndHeapBuffer[0x80000];
 #endif
@@ -192,6 +195,14 @@ extern "C" void Snd_Update() {
     if (gSndScene != 0 && gCamera != 0) {
         gSndScene->update(gCameraDistance);
     }
+#ifdef __vita__
+    uint32_t vita_se;
+    while ((vita_se = vita_port_take_sfx()) != 0) {
+        if (gSndScene != 0) {
+            Snd_PlaySe(vita_se);
+        }
+    }
+#endif
 }
 
 extern "C" void func_020044dc() {}

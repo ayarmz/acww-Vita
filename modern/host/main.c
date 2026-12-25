@@ -38,6 +38,8 @@ static int boot_log_thread(SceSize args, void *argp) {
     char tmp[1024];
     for (;;) {
         sceKernelWaitSema(sLogSem, 1, NULL);
+        sceKernelDelayThread(50000);
+        SceUID fd = -1;
         for (;;) {
             uint32_t w = __atomic_load_n(&sLogWrite, __ATOMIC_ACQUIRE);
             uint32_t r = __atomic_load_n(&sLogRead, __ATOMIC_RELAXED);
@@ -51,11 +53,15 @@ static int boot_log_thread(SceSize args, void *argp) {
             if (avail > first) memcpy(tmp + first, sLogRing, avail - first);
             __atomic_store_n(&sLogRead, r + avail, __ATOMIC_RELEASE);
 
-            SceUID fd = sceIoOpen("ux0:data/acww/boot.log", SCE_O_WRONLY | SCE_O_CREAT | SCE_O_APPEND, 0777);
+            if (fd < 0) {
+                fd = sceIoOpen("ux0:data/acww/boot.log", SCE_O_WRONLY | SCE_O_CREAT | SCE_O_APPEND, 0777);
+            }
             if (fd >= 0) {
                 sceIoWrite(fd, tmp, (SceSize)avail);
-                sceIoClose(fd);
             }
+        }
+        if (fd >= 0) {
+            sceIoClose(fd);
         }
     }
     return 0;
@@ -67,7 +73,7 @@ static void boot_log_reset(void) {
     if (!sLogThreadInit) {
         sLogThreadInit = 1;
         sLogSem = sceKernelCreateSema("acww_log_sem", 0, 0, 1, NULL);
-        SceUID th = sceKernelCreateThread("acww_log", boot_log_thread, 0x10000100, 0x4000, 0, 0, NULL);
+        SceUID th = sceKernelCreateThread("acww_log", boot_log_thread, 191, 0x4000, 0, SCE_KERNEL_CPU_MASK_USER_2, NULL);
         if (th >= 0) sceKernelStartThread(th, 0, NULL);
     }
 }
@@ -353,7 +359,7 @@ void host_root_heap_bounds(uintptr_t *lo, uintptr_t *hi) {
 }
 
 void *host_root_heap_region(unsigned int *size) {
-    const unsigned int kSize = 8u << 20;
+    const unsigned int kSize = sizeof(void *) == 8 ? (8u << 20) : (((*size + (1u << 20)) + 0xfffu) & ~0xfffu);
     void *p = host_plat_pages_alloc(kSize);
     if (!p) return 0;
     *size = kSize;

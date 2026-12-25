@@ -157,11 +157,22 @@ static void remap(void) {
             nw[g].off = off;
         }
     }
+#ifdef __vita__
+    extern uint16_t gpu2d_vita_inflight_bank_mask(void);
+    extern void gpu2d_vita_wait_sync(void);
+    uint16_t inflight_mask = gpu2d_vita_inflight_bank_mask();
+#endif
     for (int g = 0; g < NGRAN; g++) {  // pass 1: write back what leaves
         if (sGran[g].bank >= 0 && (sGran[g].bank != nw[g].bank || sGran[g].off != nw[g].off)) {
             u8 *dst = sBanks + sOffset[sGran[g].bank] + sGran[g].off;
             u32 off = vram_granule_diff(dst, sGran[g].win);
             if (off < GRANULE) {
+#ifdef __vita__
+                if (inflight_mask & (1u << sGran[g].bank)) {
+                    gpu2d_vita_wait_sync();
+                    inflight_mask = 0;
+                }
+#endif
                 memcpy(dst + off, sGran[g].win + off, GRANULE - off);
                 sBankGen[sGran[g].bank]++;
                 if (sGran[g].bank < 7) sTexVramGen++;
@@ -184,10 +195,21 @@ void *host_vram_lcdc_direct(unsigned int addr, unsigned int len) {
         u32 off = addr - 0x06800000u;
         u32 end = off + len;
         if (end > BANK_TOTAL) end = BANK_TOTAL;
+#ifdef __vita__
+        extern uint16_t gpu2d_vita_inflight_bank_mask(void);
+        extern void gpu2d_vita_wait_sync(void);
+        uint16_t inflight_mask = gpu2d_vita_inflight_bank_mask();
+#endif
         for (int i = 0; i < 9; i++) {
             u32 b0 = sOffset[i];
             u32 b1 = b0 + kSize[i];
             if (off < b1 && end > b0) {
+#ifdef __vita__
+                if (inflight_mask & (1u << i)) {
+                    gpu2d_vita_wait_sync();
+                    inflight_mask = 0;
+                }
+#endif
                 sBankGen[i]++;
                 if (i < 7) sTexVramGen++;
             }
@@ -202,12 +224,6 @@ void host_vram_control(u32 addr, u8 value) {
     int i = addr == 0x04000248 ? 7 : addr == 0x04000249 ? 8 : (int)(addr - 0x04000240);
     if (i < 0 || i > 8 || addr == 0x04000247) return;
     if (sCnt[i] == value) return;
-#ifdef __vita__
-    {
-        extern void gpu2d_vita_wait_sync(void);
-        gpu2d_vita_wait_sync();
-    }
-#endif
     sCnt[i] = value;
     sBankGen[i]++;
     if (i < 7) sTexVramGen++;

@@ -176,7 +176,7 @@ extern "C" ExpHeap *Heap_CreateRootHeap(void *p, u32 n) {
     return h;
 }
 
-#ifdef HOST64
+#if defined(HOST64) || defined(__vita__)
 extern "C" void *host_root_heap_region(unsigned int *size);  // modern/host/main.c
 #endif
 
@@ -191,10 +191,9 @@ extern "C" void Heap_InitSystem(void) {
         uptr lo = (uptr)OS_GetArenaLo(0);
         size = (uptr)OS_GetArenaHi(sRootHeapArenaId) - ((lo + 31) & ~(uptr)31);
     }
-#ifdef HOST64
+#if defined(HOST64) || defined(__vita__)
     {
-        // a larger block of its own (modern/host/main.c: the game's objects are larger on 64-bit hosts)
-        unsigned int hs;
+        unsigned int hs = size;
         void *p = host_root_heap_region(&hs);
         if (p != NULL) {
             if (Heap_CreateRootHeap(p, hs) != NULL) Heap_InstallThreadSwitchCallback();

@@ -54,8 +54,8 @@ add_compile_definitions(
   VITA_TITLEID_STR=\"${VITA_TITLEID}\"
   VITA_DATA_DIR_STR=\"${VITA_DATA_DIR}\"
   VITA_APP_NAME_STR=\"${VITA_APP_NAME}\"
-  # async snd7 thread (perf log disabled)
-  # ACWW_VITA_PERF_LOG=1
+  # async snd7 thread + lightweight Vita perf logger (RAM ring buffer -> ux0:data/acww/perf.log)
+  ACWW_VITA_PERF_LOG=1
   VITA_SND7_THREAD=1
 )
 
@@ -73,6 +73,7 @@ add_library(acww_plat_vita STATIC
   modern/host/vita_port.c
   modern/host/vita_config.c
   modern/host/vita_menu.c
+  modern/host/vita_perf.c
 )
 target_compile_options(acww_plat_vita PRIVATE -O3)
 
@@ -180,6 +181,9 @@ add_library(acww_game OBJECT
   modern/gen/shared_table.c
   modern/link/game_end.c
 )
+if(VITA)
+  target_sources(acww_game PRIVATE modern/host/vita_outdoor_ftr.cpp)
+endif()
 target_compile_definitions(acww_game PRIVATE
   MODERN=1
   GAME_VERSION_USA=1

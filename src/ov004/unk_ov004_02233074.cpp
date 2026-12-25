@@ -349,6 +349,22 @@ extern "C" u8 sFtrMgrSaleMode;
 extern "C" u8 sFtrMgrTvSoundEnabled;
 extern "C" u16 sFtrMgrCycleCounter;
 extern "C" FurnitureManager *sFurnitureManager;
+#ifdef __vita__
+extern "C" BOOL Scene_InTown();
+extern "C" void Port_FtrPoolBegin(int on);
+extern "C" u32 Port_FtrTownMax(void);
+extern "C" void Port_FtrPoolEnd(void);
+extern "C" u16 Port_FtrTownItem(s32 x, s32 z);
+extern "C" void FtrMgr_UpdateTown(void);
+extern "C" BOOL Port_FtrTownUsable(void);
+extern "C" BOOL Port_FtrTownClear(s32 x, s32 z, u16 item);
+extern "C" void Vita_ResetTownStereoSong(void);
+extern "C" s32 FtrStereo_GetPlayingSong(FtrActor *o);
+extern "C" void Bgm_Request(s32 a, s32 b, s32 c, u8 d);
+extern "C" void Bgm_Release(s32 b);
+static s32 sVitaTownStereoBgm = -1;
+static void FurnitureManager_UpdateTownStereo(void);
+#endif
 
 
 static inline BOOL Unk_ov004_02234f30_Is37(FtrActor *m) {
@@ -376,7 +392,18 @@ FurnitureManager::~FurnitureManager() {
 
 // @0x2235dfc unk_02235984.cpp
 BOOL FurnitureManager::onCreate() {
-    if (Scene_InHouseRoom() || Scene_InVillagerHouse()) {
+#ifdef __vita__
+    Port_FtrPoolBegin(Scene_InTown());
+    if (Scene_InTown()) {
+        Vita_ResetTownStereoSong();
+        sVitaTownStereoBgm = -1;
+    }
+#endif
+    if (Scene_InHouseRoom() || Scene_InVillagerHouse()
+#ifdef __vita__
+        || Scene_InTown()
+#endif
+    ) {
         sFtrMgrTvSoundEnabled = 1;
     }
     tvWasOff = 1;
@@ -394,6 +421,9 @@ BOOL FurnitureManager::onCreate() {
     }
     sFtrMgrPool.init(FtrMgr_GetMaxFurniture(), 0x2000, 0x80, flags, (ModelSlotAllocFunc)(void *)FurnitureHeap_Create,
                      (ModelSlotFreeFunc)FurnitureHeap_Destroy);
+#ifdef __vita__
+    Port_FtrPoolEnd();
+#endif
     FtrMgr_CreateHook(this);
     if (FtrMgr_GetMaxFurniture() > 1) {
         TvScreen_Load(&tvScreen);
@@ -404,8 +434,25 @@ BOOL FurnitureManager::onCreate() {
     return TRUE;
 }
 
+#if defined(__vita__) && defined(ACWW_VITA_PERF_LOG)
+extern "C" {
+unsigned long long vita_perf_now_us(void);
+void vita_perf_add_ftr_tick(unsigned int us, unsigned int active_cnt);
+void vita_perf_add_ftr_draw(unsigned int us);
+}
+#endif
+
 // @0x2235d7c unk_02235984.cpp
 BOOL FurnitureManager::onExecute() {
+#if defined(__vita__) && defined(ACWW_VITA_PERF_LOG)
+    unsigned long long _ftr_t0 = vita_perf_now_us();
+#endif
+#ifdef __vita__
+    FtrMgr_UpdateTown();
+    if (Scene_InTown()) {
+        FurnitureManager_UpdateTownStereo();
+    }
+#endif
     soundList.tryInit();
     soundList.update();
     sFtrMgrCycleCounter = (sFtrMgrCycleCounter + 1) % 0x28;
@@ -423,16 +470,37 @@ BOOL FurnitureManager::onExecute() {
     FtrMgr_NotifyNearestSoundingClock(this);
     FtrMgr_NotifyNearestCabinClock(this);
     FtrContactSet_GetInstance()->clear();
+#if defined(__vita__) && defined(ACWW_VITA_PERF_LOG)
+    {
+        unsigned int _active = 0;
+        if (Scene_InTown()) {
+            u32 _mx = FtrMgr_GetMaxFurniture();
+            u32 _fr = FtrActorTable_GetInstance()->countFree();
+            _active = (_mx > _fr) ? (unsigned int)(_mx - _fr) : 0u;
+        }
+        vita_perf_add_ftr_tick((unsigned int)(vita_perf_now_us() - _ftr_t0), _active);
+    }
+#endif
     return TRUE;
 }
 
 // @0x2235d78 unk_02235984.cpp
 BOOL FurnitureManager::onDraw() {
+#if defined(__vita__) && defined(ACWW_VITA_PERF_LOG)
+    unsigned long long _ftr_t0 = vita_perf_now_us();
+    vita_perf_add_ftr_draw((unsigned int)(vita_perf_now_us() - _ftr_t0));
+#endif
     return TRUE;
 }
 
 // @0x2235d1c unk_02235984.cpp
 BOOL FurnitureManager::onDelete() {
+#ifdef __vita__
+    if (sVitaTownStereoBgm >= 0) {
+        Bgm_Release(sVitaTownStereoBgm + 0xb0);
+        sVitaTownStereoBgm = -1;
+    }
+#endif
     soundList.checkInitialized();
     FtrMoveAnim_Unload(&moveAnim);
     if (FtrMgr_GetMaxFurniture() > 1) {
@@ -889,8 +957,8 @@ FtrActorGrid::~FtrActorGrid() {
 // @0x22356cc unk_022350c8.cpp
 void FtrActorGrid::clear() {
     for (u32 l = 0; l < 2; l++) {
-        for (u32 y = 0; y < 16; y++) {
-            for (u32 x = 0; x < 16; x++) {
+        for (u32 y = 0; y < FTR_GRID; y++) {
+            for (u32 x = 0; x < FTR_GRID; x++) {
                 cells[l][y][x] = 0xff;
             }
         }
@@ -899,7 +967,7 @@ void FtrActorGrid::clear() {
 
 // @0x223568c unk_022350c8.cpp
 BOOL FtrActorGrid::setCell(FtrActor *actor, s32 x, s32 y, u8 layer) {
-    u8 *p = &cells[layer & 1][y & 15][x & 15];
+    u8 *p = &cells[layer & 1][y & (FTR_GRID - 1)][x & (FTR_GRID - 1)];
     s32 i = FtrActorTable_GetInstance()->indexOf(actor);
     if (i != -1) {
         *p = i;
@@ -910,7 +978,7 @@ BOOL FtrActorGrid::setCell(FtrActor *actor, s32 x, s32 y, u8 layer) {
 
 // @0x2235648 unk_022350c8.cpp
 BOOL FtrActorGrid::clearCell(FtrActor *actor, s32 x, s32 y, u8 layer) {
-    u8 *p = &cells[layer & 1][y & 15][x & 15];
+    u8 *p = &cells[layer & 1][y & (FTR_GRID - 1)][x & (FTR_GRID - 1)];
     if (FtrActorTable_GetInstance()->indexOf(actor) != -1) {
         *p = 0xff;
         return TRUE;
@@ -920,7 +988,7 @@ BOOL FtrActorGrid::clearCell(FtrActor *actor, s32 x, s32 y, u8 layer) {
 
 // @0x2235624 unk_022350c8.cpp
 s32 FtrActorGrid::getIndex(s32 x, s32 y, s32 layer) {
-    u32 c = cells[layer & 1][y & 15][x & 15];
+    u32 c = cells[layer & 1][y & (FTR_GRID - 1)][x & (FTR_GRID - 1)];
     if (c == 0xff) {
         return -1;
     }
@@ -929,7 +997,7 @@ s32 FtrActorGrid::getIndex(s32 x, s32 y, s32 layer) {
 
 // @0x22355d8 unk_022350c8.cpp
 FtrActor *FtrActorGrid::getActor(s32 x, s32 y, s32 layer) {
-    u8 *p = &cells[layer & 1][y & 15][x & 15];
+    u8 *p = &cells[layer & 1][y & (FTR_GRID - 1)][x & (FTR_GRID - 1)];
     u32 c = *p;
     if (c != 0xff && c < FtrMgr_GetMaxFurniture()) {
         if (FtrActorTable_GetInstance()->get(c) != 0) {
@@ -1051,7 +1119,11 @@ extern "C" FtrContactSet *FtrContactSet_GetInstance() {
 
 // @0x22354a4 unk_022350c8.cpp
 FtrContact *FtrContactSet::getContact(u32 idx) {
+#ifdef __vita__
+    if (FtrMgr_IsFurnitureEditable() || (Scene_InTown() && FtrMgr_IsFurnitureUsable())) {
+#else
     if (FtrMgr_IsFurnitureEditable()) {
+#endif
         FtrContact *s = &contacts[idx & 1];
         if (s->getActorIndex() != -1) {
             return s;
@@ -1120,6 +1192,9 @@ void FtrContactSet::requestToggle() {
 
 // @0x223537c unk_022350c8.cpp
 BOOL FtrContactSet::canRotateBy(s32 v) {
+#ifdef __vita__
+    if (!FtrMgr_IsFurnitureEditable()) return 0;
+#endif
     FtrActor *o = getActor(0);
     if (o != 0) {
         return o->canRotateBy(v);
@@ -1158,6 +1233,9 @@ BOOL FtrContactSet::startRotatePlus90() {
 
 // @0x22352d0 unk_022350c8.cpp
 BOOL FtrContactSet::canMoveAt(s32 v) {
+#ifdef __vita__
+    if (!FtrMgr_IsFurnitureEditable()) return 0;
+#endif
     FtrContact *s = getContact(0);
     FtrActor *o = getActor(0);
     if (s != 0 && o != 0) {
@@ -1280,6 +1358,11 @@ extern "C" s32 FtrMgr_IsFurnitureEditable() {
     if (Scene_InHouseRoom() || Scene_InVillagerHouse()) {
         return TRUE;
     }
+#ifdef __vita__
+    if (Scene_InTown() && Port_FtrTownUsable()) {
+        return TRUE;
+    }
+#endif
     return FALSE;
 }
 
@@ -1288,6 +1371,11 @@ extern "C" s32 FtrMgr_IsFurnitureUsable() {
     if (FtrMgr_IsFurnitureEditable()) {
         return TRUE;
     }
+#ifdef __vita__
+    if (Scene_InTown()) {
+        return Port_FtrTownUsable();
+    }
+#endif
     switch (Scene_GetCurrent()) {
     case 0x1f:
     case 0x21:
@@ -3321,6 +3409,9 @@ extern "C" s32 FtrMgr_PickFurnitureComment(u32 key) {
 
 // @0x2234af8 unk_02234774.cpp
 extern "C" u32 FtrMgr_GetMaxFurniture() {
+#ifdef __vita__
+    if (Scene_InTown()) return Port_FtrTownMax();
+#endif
     return Scene_GetMaxFurniture(Scene_GetCurrent());
 }
 
@@ -3339,6 +3430,9 @@ extern "C" void FtrMgr_CreateHook(void *) {
 
 // @0x2234a48 unk_02234774.cpp
 extern "C" void FtrMgr_SpawnAllFromMap(void *) {
+#ifdef __vita__
+    if (Scene_InTown()) return;
+#endif
     BlockMap *g = gSceneBlockMap;
     MapBlock *cells;
     if ((u32)g->width > 0 && (u32)g->height > 0 && g->blocks != NULL) {
@@ -3361,6 +3455,190 @@ extern "C" void FtrMgr_SpawnAllFromMap(void *) {
         }
     }
 }
+
+#ifdef __vita__
+extern "C" s32 gFtrSpawnBlockX, gFtrSpawnBlockZ;
+static inline s32 FtrMgr_TownDist(s32 dx, s32 dz) {
+    if (dx < 0) dx = -dx;
+    if (dz < 0) dz = -dz;
+    return dx > dz ? dx : dz;
+}
+extern "C" void FtrMgr_UpdateTown(void) {
+    static s32 sLastPx = -9999, sLastPz = -9999;
+    static u32 sScanTick = 0;
+    static int sSpawnPending = 0;
+    static FtrActor *sCacheAct[32];
+    static s32 sCachePosX[32], sCachePosZ[32], sCacheTileX[32], sCacheTileZ[32];
+    const s32 WINDOW = FTR_GRID / 2 - 2;
+    if (!Scene_InTown()) {
+        sLastPx = -9999;
+        sLastPz = -9999;
+        sScanTick = 0;
+        sSpawnPending = 0;
+        for (u32 i = 0; i < 32; i++) sCacheAct[i] = NULL;
+        return;
+    }
+    Actor *p = (Actor *)PlayerActor_GetActor(4);
+    if (p == NULL) {
+        return;
+    }
+    s32 px, pz;
+    FieldPos_ToUnit(&px, &pz, &p->position);
+    FtrActorTable *tab = FtrActorTable_GetInstance();
+    const u32 maxFtr = FtrMgr_GetMaxFurniture();
+    s32 far = -1, farDist = -1;
+    for (u32 i = 0; i < maxFtr; i++) {
+        FtrActor *a = tab->get(i);
+        if (a == NULL) {
+            if (i < 32) sCacheAct[i] = NULL;
+            continue;
+        }
+        if (a->isNotIdle()) {
+            continue;
+        }
+        s32 x, z;
+        u16 it = 0;
+        int hit = 0;
+        if (i < 32 && sCacheAct[i] == a &&
+            sCachePosX[i] == a->position.x && sCachePosZ[i] == a->position.z) {
+            x = sCacheTileX[i];
+            z = sCacheTileZ[i];
+            it = Port_FtrTownItem(x, z);
+            if (it != 0) hit = 1;
+        }
+        if (!hit) {
+            if (a->findOwnTile(&x, &z, NULL, 0)) {
+                it = Port_FtrTownItem(x, z);
+                if (i < 32) {
+                    sCacheAct[i] = a;
+                    sCachePosX[i] = a->position.x;
+                    sCachePosZ[i] = a->position.z;
+                    sCacheTileX[i] = x;
+                    sCacheTileZ[i] = z;
+                }
+            } else {
+                FieldPos_ToUnit(&x, &z, &a->position);
+                if (i < 32) sCacheAct[i] = NULL;
+            }
+        }
+        s32 d = FtrMgr_TownDist(x - px, z - pz);
+        if (d > WINDOW || it == 0 || Item_GetFurnitureIndex(&it) != (s32)FtrActor_GetFtrIndex(a)) {
+            ProcBase_RequestDelete(a);
+            if (i < 32) sCacheAct[i] = NULL;
+        } else if (d > farDist) {
+            farDist = d;
+            far = i;
+        }
+    }
+    sScanTick++;
+    if (!sSpawnPending && px == sLastPx && pz == sLastPz && (sScanTick & 7u) != 0u) {
+        return;
+    }
+    sLastPx = px;
+    sLastPz = pz;
+    const u32 freeSlots = tab->countFree();
+    s32 best = WINDOW + 1;
+    if (freeSlots == 0) {
+        if (far < 0 || farDist <= 1) {
+            return;
+        }
+        if (farDist - 1 < best) {
+            best = farDist - 1;
+        }
+    }
+    FtrActorGrid *grid = FtrActorGrid_GetInstance();
+    s32 bx = 0, bz = 0;
+    u16 bit = 0;
+    s32 r = best - 1;
+    if (r > WINDOW) r = WINDOW;
+    for (s32 z = pz - r; z <= pz + r; z++) {
+        s32 lim = best - 1;
+        if (lim < 0) break;
+        s32 dz = z >= pz ? z - pz : pz - z;
+        if (dz >= best) continue;
+        if (lim > WINDOW) lim = WINDOW;
+        for (s32 x = px - lim; x <= px + lim; x++) {
+            s32 dx = x >= px ? x - px : px - x;
+            s32 d = dx > dz ? dx : dz;
+            if (d >= best) {
+                continue;
+            }
+            if (grid->getActor(x, z, 0) != NULL) {
+                continue;
+            }
+            u16 it = Port_FtrTownItem(x, z);
+            if (it != 0 && Port_FtrTownClear(x, z, it)) {
+                best = d;
+                bx = x;
+                bz = z;
+                bit = it;
+            }
+        }
+    }
+    if (bit == 0) {
+        sSpawnPending = 0;
+        return;
+    }
+    if (freeSlots == 0) {
+        if (far >= 0 && farDist > best + 1) {
+            ProcBase_RequestDelete(tab->get(far));
+            sSpawnPending = 1;
+        } else {
+            sSpawnPending = 0;
+        }
+        return;
+    }
+    // Max 1 furniture spawn per 20-Hz tick; remaining nearby furniture spawns on the following ticks
+    sSpawnPending = 1;
+    gFtrSpawnBlockX = bx >> 4;
+    gFtrSpawnBlockZ = bz >> 4;
+    FtrMgr_SpawnFurniture(bx & 15, bz & 15, Item_GetFurnitureIndex(&bit), Item_GetFurnitureDirection(&bit), 0, 0);
+    gFtrSpawnBlockX = 0;
+    gFtrSpawnBlockZ = 0;
+}
+
+extern "C" BOOL FtrMgr_HasActorAtTown(s32 x, s32 z) {
+    return sFurnitureManager != NULL && Scene_InTown() && FtrActorGrid_GetInstance()->getActor(x, z, 0) != NULL;
+}
+
+extern "C" BOOL FtrMgr_IsTouchingTown(void) {
+    return sFurnitureManager != NULL && Scene_InTown() && FtrContactSet_GetInstance()->getContact(0) != NULL;
+}
+
+static void FurnitureManager_UpdateTownStereo(void) {
+    const s32 kEnterDist = 6 * 0x2000;          // 6 tiles
+    const s32 kExitDist = 15 * 0x1000;          // 7.5 tiles (hysteresis)
+    const s32 kEnterSq = (s32)(((s64)kEnterDist * kEnterDist + 0x800) >> 12);
+    const s32 kExitSq = (s32)(((s64)kExitDist * kExitDist + 0x800) >> 12);
+    s32 targetSong = -1;
+    Actor *p = (Actor *)PlayerActor_GetActor(4);
+    if (p != NULL) {
+        VecFx32 pv = p->position;
+        s32 minSq = (sVitaTownStereoBgm >= 0) ? kExitSq : kEnterSq;
+        for (u32 i = 0; i < FtrMgr_GetMaxFurniture(); i++) {
+            FtrActor *e = FtrActorTable_GetInstance()->get(i);
+            if (e == NULL) continue;
+            s32 song = FtrStereo_GetPlayingSong(e);
+            if (song < 0) continue;
+            VecFx32 ev = e->centerPos;
+            s32 d = Vec_DistSq(&ev, &pv);
+            if (d < minSq) {
+                minSq = d;
+                targetSong = song;
+            }
+        }
+    }
+    if (targetSong != sVitaTownStereoBgm) {
+        if (sVitaTownStereoBgm >= 0) {
+            Bgm_Release(sVitaTownStereoBgm + 0xb0);
+        }
+        if (targetSong >= 0) {
+            Bgm_Request(0x11, targetSong + 0xb0, 0x7f, 0);
+        }
+        sVitaTownStereoBgm = targetSong;
+    }
+}
+#endif
 
 // @0x22349a8 unk_02234774.cpp
 extern "C" void FtrMgr_NotifyNearestCabinClock(void *) {
@@ -3454,6 +3732,12 @@ extern "C" void FurnitureManager_UpdateTvSound(FurnitureManager *self) {
             u32 i = 0;
             s32 best = -1;
             s32 minv = sFtrMgrSoundRangeSq;
+#ifdef __vita__
+            if (Scene_InTown()) {
+                const s32 kTvTownDist = 8 * 0x2000;
+                minv = (s32)(((s64)kTvTownDist * kTvTownDist + 0x800) >> 12);
+            }
+#endif
             for (; i < FtrMgr_GetMaxFurniture(); i++) {
                 FtrActor *e = FtrActorTable_GetInstance()->get(i);
                 if (e != NULL && (e)->isTvOn()) {

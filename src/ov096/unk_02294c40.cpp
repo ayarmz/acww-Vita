@@ -1,4 +1,8 @@
 #include "uptr.h"
+#ifdef __vita__
+#include "../../modern/host/vita_port.h"
+extern "C" int Vita_MuseumHintForItem(unsigned short item);
+#endif
 #include "host_shared_calls.h"
 #include "types.h"
 #include "Unk_020d8c7c.h"
@@ -191,6 +195,9 @@ BOOL PocketMenu::onCreate() {
 }
 
 BOOL PocketMenu::onDelete() {
+#ifdef __vita__
+    vita_port_set_museum_hint(0);
+#endif
     ((MenuTabBar *)(ProcBase_GetParent(this)))->onTabMenuClosed();
     releaseResources();
     MenuCtrl_SetHandBells(0);
@@ -310,6 +317,19 @@ BOOL PocketMenu::execMain() {
     preInputUpdate();
     runMainState();
     postInputUpdate();
+#ifdef __vita__
+    {
+        u16 it = 0xfff1;
+        if (handKind == 2) {
+            it = handItem;
+        } else if (PocketMenu_IsPocketTarget(this, balloonTarget) && !PocketMenu_IsSlotEmpty(this, balloonTarget)) {
+            it = Shared_InventoryItemGrid_GetSlotItem(&m_358, PocketMenu_TargetToGridIndex(this, balloonTarget));
+        } else if (PocketMenu_IsPocketTarget(this, cursorTarget) && !PocketMenu_IsSlotEmpty(this, cursorTarget)) {
+            it = Shared_InventoryItemGrid_GetSlotItem(&m_358, PocketMenu_TargetToGridIndex(this, cursorTarget));
+        }
+        vita_port_set_museum_hint(it != 0xfff1 ? Vita_MuseumHintForItem(it) : 0);
+    }
+#endif
     return TRUE;
 }
 
@@ -318,6 +338,9 @@ BOOL PocketMenu::execPhase3() { return TRUE; }
 BOOL PocketMenu::execPhase4() { return TRUE; }
 
 BOOL PocketMenu::execClosed() {
+#ifdef __vita__
+    vita_port_set_museum_hint(0);
+#endif
     ProcBase_RequestDelete(this);
     return TRUE;
 }

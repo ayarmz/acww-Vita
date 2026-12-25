@@ -4,6 +4,9 @@
 // mwcc-version: 1.2/base
 // mwcc-flags: -str reuse
 #include "types.h"
+#ifdef __vita__
+extern "C" int VitaQol_FindBellStack(u16 *a);
+#endif
 #include "room/FtrManager.h"
 #include "sys/NNSFndArchive.h"
 #include "gfx/VecFx32.h"
@@ -1841,6 +1844,9 @@ extern u8 gFieldSceneKind;
 extern void *gCommManager;
 
 s32 Scene_InHouseRoom(void);
+#ifdef __vita__
+BOOL Scene_InTown(void);
+#endif
 s32 TalkRequest_AddPlayerMessage(void);
 void TalkRequest_FinishPlayerMessage(void);
 s32 Item_IsFurniture(void *p);
@@ -1899,7 +1905,11 @@ extern "C" void PlayerActor_PickUpItemUpdateState(Obj *o) {
         }
         {
             BOOL ok;
+#ifdef __vita__
+            if (Pocket_FindEmpty() == -1 && VitaQol_FindBellStack(&o->actionItem) == -1) {
+#else
             if (Pocket_FindEmpty() == -1) {
+#endif
                 if (Item_IsFurniture(&o->actionItem) != 0) {
                     w.b = 0xfff1;
                     u32 r6 = Item_GetFurnitureIndex(&o->actionItem);
@@ -2147,6 +2157,13 @@ extern "C" void PlayerActor_FtrGrabApproachCheckArrive(Obj *o) {
     Rec *r = (Rec *)&o->actionWork;
     V3 *v = (V3 *)&o->position;
     if (((AnimFrameCtrl *)(&(AnimFrameCtrl &)o->bodyModel))->isFinished() && v->x == r->x && v->z == r->z && r->h == o->rotY) {
+#ifdef __vita__
+        if (!FtrMgr_IsFurnitureEditable()) {
+            o->actionPriority = ((Unk_02007694 *)(void *)(o))->getActionDonePriority(o->action);
+            (o)->requestWait(3, 1, -1);
+            return;
+        }
+#endif
         PlayerActor_RequestFtrHold(o, 1, 0, 5, -1);
     } else if (o->actionHeld == 0) {
         if (r->flag == 0) {
@@ -2270,7 +2287,11 @@ extern "C" void PlayerActor_FtrHoldUpdate(Obj *o) {
                     break;
                 }
             } else {
-                if (Scene_InHouseRoom() != 0 && o->sessionSlot == 0) {
+                if ((Scene_InHouseRoom() != 0
+#ifdef __vita__
+                     || Scene_InTown() != 0
+#endif
+                    ) && o->sessionSlot == 0) {
                     (*q)++;
                 }
             }
@@ -2326,7 +2347,11 @@ extern "C" void PlayerActor_FtrRotateSetArgs(u8 *p, u32 v) {
 }
 
 extern "C" s32 PlayerActor_RequestFtrRotate(Obj *o, u32 a, s32 b, s32 c) {
-    if (!Unk_ov004_02222874_IsOne(gFieldSceneKind)) {
+    if (!Unk_ov004_02222874_IsOne(gFieldSceneKind)
+#ifdef __vita__
+        && !Scene_InTown()
+#endif
+    ) {
         return 0;
     }
     if ((a != 0 && ((FtrContactSet *)(FtrContactSet_GetInstance()))->canRotatePlus90() != 0) || (a == 0 && ((FtrContactSet *)(FtrContactSet_GetInstance()))->canRotateMinus90() != 0)) {
@@ -2341,7 +2366,11 @@ extern "C" s32 PlayerActor_RequestFtrRotate(Obj *o, u32 a, s32 b, s32 c) {
         s32 r = (o)->pushRequest(&m);
         return r;
     }
-    if (Scene_InHouseRoom() != 0 && o->sessionSlot == 0) {
+    if ((Scene_InHouseRoom() != 0
+#ifdef __vita__
+         || Scene_InTown() != 0
+#endif
+        ) && o->sessionSlot == 0) {
         (o)->playSe(0x6d);
     }
     return 0;
@@ -2393,6 +2422,9 @@ extern void *gCommManager;
 
 
 s32 Scene_InHouseRoom(void);
+#ifdef __vita__
+BOOL Scene_InTown(void);
+#endif
 
 s32 PlayerActor_RequestSitDownFront(Obj *o, u32 a, u32 b);
 s32 PlayerActor_RequestSitDownSide1(Obj *o, u32 a, u32 b);
@@ -2494,7 +2526,11 @@ extern "C" void PlayerActor_FtrPushTryMove(Obj *o) {
             if (((FtrContactSet *)(FtrContactSet_GetInstance()))->canPush() == 0) {
                 r4 = 1;
             }
-            if (Scene_InHouseRoom() == 0 || o->sessionSlot != 0) {
+            if ((Scene_InHouseRoom() == 0
+#ifdef __vita__
+                 && !Scene_InTown()
+#endif
+                ) || o->sessionSlot != 0) {
                 r4 |= 2;
             }
             if (r4 != 0) {
@@ -2554,7 +2590,11 @@ extern "C" void PlayerActor_FtrPullTryMove(Obj *o) {
             if (((FtrContactSet *)(FtrContactSet_GetInstance()))->canPull() == 0) {
                 r4 = 1;
             }
-            if (Scene_InHouseRoom() == 0 || o->sessionSlot != 0) {
+            if ((Scene_InHouseRoom() == 0
+#ifdef __vita__
+                 && !Scene_InTown()
+#endif
+                ) || o->sessionSlot != 0) {
                 r4 |= 2;
             }
             if (r4 != 0) {
@@ -5130,6 +5170,9 @@ s32 PlayerActor_Decelerate(s32 a, s32 b);
 s32 PlayerActor_Accelerate(s32 a, s32 b);
 void PlayerActor_TurnAngle(void *a, s32 b);
 s32 Scene_InHouseRoom();
+#ifdef __vita__
+BOOL Scene_InTown(void);
+#endif
 BOOL Item_IsNormalItem(u16 *p);
 
 void PlayerActor_RoomWalkUpdateAnim(Obj *o);
@@ -5468,6 +5511,11 @@ extern "C" void PlayerActor_NetSendHair(void *unused, s32 a, s32 b) {
 }
 
 extern "C" s32 PlayerActor_RoomUseTool(Obj *o) {
+#ifdef __vita__
+    if (!FtrMgr_IsFurnitureEditable() && Scene_InTown()) {
+        return 0;
+    }
+#endif
     if (o->actionHeld != 0) {
         FtrContactSet *a = FtrContactSet_GetInstance();
         FtrContact *r4 = ((FtrContactSet *)(a))->getContact(0);

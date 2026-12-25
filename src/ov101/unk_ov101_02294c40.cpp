@@ -1,5 +1,60 @@
 // ov101: scene overlay (class PocketItemSelectMenu, vtable 0x02296b38, 0x2804 bytes).
 #include "types.h"
+#ifdef __vita__
+#include "../../modern/host/vita_config.h"
+#include "../../modern/host/vita_port.h"
+#include "proto/ov094/unk_ov094_02292da8.h"
+#include "proto/main/unk_0206e54c.h"
+extern "C" u16 Pocket_GetItem(s32 i);
+extern "C" int Vita_MuseumHintForItem(unsigned short item);
+
+static u16 sVitaMuseumMarks;
+static u16 sVitaMuseumItems[15];
+static u8 sVitaMuseumOpen;
+
+extern "C" int VitaQol_MuseumPickerOpen(void) { return sVitaMuseumOpen && vita_config_get_museum_bulk(); }
+
+extern "C" void VitaQol_MuseumMark(int slot, u32 *bits) {
+    if (sVitaMuseumMarks & (1u << slot)) {
+        sVitaMuseumMarks &= (u16)~(1u << slot);
+        InventoryItemGrid_ClearBit(bits, slot);
+    } else {
+        sVitaMuseumMarks |= (u16)(1u << slot);
+        sVitaMuseumItems[slot] = Pocket_GetItem(slot);
+        InventoryItemGrid_SetBit(bits, slot);
+    }
+}
+
+extern "C" void VitaQol_MuseumPicked(int slot, u32 *bits) {
+    if (!(sVitaMuseumMarks & (1u << slot))) return;
+    sVitaMuseumMarks &= (u16)~(1u << slot);
+    InventoryItemGrid_ClearBit(bits, slot);
+}
+
+extern "C" int VitaQol_MuseumNext(void) {
+    for (s32 slot = 0; slot < 15 && sVitaMuseumMarks; slot++) {
+        if (!(sVitaMuseumMarks & (1u << slot))) continue;
+        sVitaMuseumMarks &= (u16)~(1u << slot);
+        if (Pocket_GetItem(slot) == sVitaMuseumItems[slot]) {
+            MenuCtrl_SetIndex((u32)slot);
+            MenuCtrl_SetResult(1);
+            return 1;
+        }
+    }
+    sVitaMuseumOpen = 1;
+    return 0;
+}
+
+extern "C" void VitaQol_MuseumOpened(int ok) {
+    sVitaMuseumOpen = 0;
+    if (!ok) sVitaMuseumMarks = 0;
+}
+
+extern "C" void VitaQol_MuseumReset(void) {
+    sVitaMuseumMarks = 0;
+    sVitaMuseumOpen = 0;
+}
+#endif
 #include "host_shared_calls.h"
 #include "Unk_020d8c7c.h"
 #include "ui/CursorMotion.h"
@@ -242,6 +297,9 @@ BOOL PocketItemSelectMenu::onCreate() {
 }
 
 BOOL PocketItemSelectMenu::onDelete() {
+#ifdef __vita__
+    vita_port_set_museum_hint(0);
+#endif
     ((MenuLauncher *)ProcBase_GetParent(this))->onChildClosed();
     releaseResources();
     return TRUE;
@@ -307,6 +365,17 @@ BOOL PocketItemSelectMenu::execMain() {
     preInputUpdate();
     runMainState();
     postInputUpdate();
+#ifdef __vita__
+    {
+        u16 it = 0xfff1;
+        if (isPocketSlot(balloonSlot) && !isSlotEmpty(balloonSlot)) {
+            it = (u16)getSlotItem(balloonSlot);
+        } else if (isPocketSlot(cursorSlot) && !isSlotEmpty(cursorSlot)) {
+            it = (u16)getSlotItem(cursorSlot);
+        }
+        vita_port_set_museum_hint(it != 0xfff1 ? Vita_MuseumHintForItem(it) : 0);
+    }
+#endif
     return TRUE;
 }
 
@@ -315,6 +384,9 @@ BOOL PocketItemSelectMenu::execPhase3() { return TRUE; }
 BOOL PocketItemSelectMenu::execPhase4() { return TRUE; }
 
 BOOL PocketItemSelectMenu::execClosed() {
+#ifdef __vita__
+    vita_port_set_museum_hint(0);
+#endif
     ProcBase_RequestDelete(this);
     return TRUE;
 }
@@ -534,9 +606,18 @@ void PocketItemSelectMenu::mainAct06() {
         updateBalloonForCursor();
         moveCursorToTarget();
         nameBalloon.hide(0);
+#ifdef __vita__
+    } else if (VitaQol_MuseumPickerOpen() && isPocketSlot(cursorSlot) && isSlotDisabled(cursorSlot) == 0 &&
+               isSlotEmpty(cursorSlot) == 0 && (gPad[1] & 0x400) != 0) {
+        VitaQol_MuseumMark(cursorSlot, pocketGrid.markedBits);
+        Snd_PlaySe(0x27);
+#endif
     } else if (isSlotDisabled(cursorSlot) == 0 && (gPad[1] & 1) != 0) {
         if (isPocketSlot(cursorSlot)) {
             if (isSlotEmpty(cursorSlot) == 0) {
+#ifdef __vita__
+                VitaQol_MuseumPicked(cursorSlot, pocketGrid.markedBits);
+#endif
                 selectPocket(cursorSlot, 0);
             }
         } else if (cursorSlot == 0xf) {

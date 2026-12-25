@@ -9,6 +9,7 @@
 #ifdef __vita__
 #include <psp2/kernel/threadmgr.h>
 #include "../vita_port.h"
+#include "../vita_perf.h"
 #endif
 #ifdef __ARM_NEON
 #include <arm_neon.h>
@@ -805,14 +806,18 @@ extern void host_boot_log(const char *msg);
 
 static inline void convert_line_6to8(u32 *dst, const u32 *src) {
     for (int x = 0; x < SCREEN_W; x++) {
-        u32 c = src[x], r = c & 0x3f, g = (c >> 8) & 0x3f, b = (c >> 16) & 0x3f;
+        u32 c = src[x];
+#ifdef ACWW_VITAGL_RENDER
+        u32 a = c >> 24;
+        if (a == 0u) {
+            dst[x] = 0u;
+            continue;
+        }
+        u32 r = c & 0x3f, g = (c >> 8) & 0x3f, b = (c >> 16) & 0x3f;
         r = (r << 2) | (r >> 4);
         g = (g << 2) | (g >> 4);
         b = (b << 2) | (b >> 4);
-#ifdef ACWW_VITAGL_RENDER
-        u32 a = c >> 24;
         if (a == 0xffu) dst[x] = 0xff000000u | (r << 16) | (g << 8) | b;
-        else if (a == 0u) dst[x] = 0u;
         else {
             r = (r * a + 128u) >> 8;
             g = (g * a + 128u) >> 8;
@@ -820,6 +825,10 @@ static inline void convert_line_6to8(u32 *dst, const u32 *src) {
             dst[x] = (a << 24) | (r << 16) | (g << 8) | b;
         }
 #else
+        u32 r = c & 0x3f, g = (c >> 8) & 0x3f, b = (c >> 16) & 0x3f;
+        r = (r << 2) | (r >> 4);
+        g = (g << 2) | (g >> 4);
+        b = (b << 2) | (b >> 4);
         dst[x] = 0xff000000u | (r << 16) | (g << 8) | b;
 #endif
     }
@@ -918,10 +927,12 @@ static void render_engine_span(int n, const Gpu2dFrameInput *in, int y0, int y1,
             w->backdropOverride = sLineBackdrop[n][line];
         }
         window_vertical(w, line);
-        if (line == 0 && w->haveNextLine0) w->obj = w->objNextLine0;
-        else if (line == 0) memset(&w->obj, 0, sizeof w->obj);
-        else if (!sVita2dObjDirty[n]) w->obj = sVita2dObjCache[n][line];
-        else {
+        if (line == 0 && hbRegs) {
+            if (w->haveNextLine0) w->obj = w->objNextLine0;
+            else memset(&w->obj, 0, sizeof w->obj);
+        } else if (!sVita2dObjDirty[n]) {
+            w->obj = sVita2dObjCache[n][line];
+        } else {
             gpu2d_render_obj_line(w, line, &w->obj);
             sVita2dObjCache[n][line] = w->obj;
         }
@@ -974,8 +985,13 @@ static void vita2d_finish_swap(void) {
             const u8 *r = sHBlankRegs[n] ? sLineRegs[n][line] : sVita2dSnap[n].regs;
             window_vertical_regs(e->winActive, r, line);
         }
-        if (sVita2dObjDirty[n] || !e->haveNextLine0) {
-            gpu2d_render_obj_line(&sVita2dSnap[n], 0, &e->objNextLine0);
+        if (sHBlankRegs[n]) {
+            if (sVita2dObjDirty[n] || !e->haveNextLine0) {
+                gpu2d_render_obj_line(&sVita2dSnap[n], 0, &e->objNextLine0);
+                e->haveNextLine0 = 1;
+            }
+        } else {
+            e->objNextLine0 = sVita2dObjCache[n][0];
             e->haveNextLine0 = 1;
         }
         sVita2dObjCacheValid[n] = !sHBlankRegs[n];
@@ -1031,7 +1047,13 @@ static int vita2d_worker_thread(SceSize args, void *argp) {
     Vita2dWorker *w = &sVita2dW[wi];
     for (;;) {
         if (sceKernelWaitSema(w->sem_start, 1, NULL) < 0) break;
+#ifdef ACWW_VITA_PERF_LOG
+        uint64_t _w2_t0 = vita_perf_now_us();
+#endif
         vita2d_drain(w->in, &w->eng);
+#ifdef ACWW_VITA_PERF_LOG
+        vita_perf_add_2d_worker(wi, (uint32_t)(vita_perf_now_us() - _w2_t0));
+#endif
         __atomic_fetch_add(&sVita2dDoneCount, 1, __ATOMIC_RELEASE);
         sceKernelSignalSema(w->sem_done, 1);
     }
@@ -1280,7 +1302,7 @@ void gpu2d_render_frame(const Gpu2dFrameInput *in) {
                              memcmp(L->regs + REG_MOSAIC, baseRegs + REG_MOSAIC, 2) != 0;
             L->valid = 1;
             L->screen = screenOf[n];
-            L->needLine0Sync = objChanged;
+            L->needLine0Sync = sHBlankRegs[n] && objChanged;
             L->hblankRegs = sHBlankRegs[n];
             L->hblankPal = sHBlankPal[n];
             L->hblankBackdrop = sHBlankBackdrop[n];

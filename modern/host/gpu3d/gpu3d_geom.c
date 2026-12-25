@@ -1561,3 +1561,37 @@ void gpu3d_debug_regs(FILE *f) {
     for (int i = 0; i < 32; i++) fprintf(f, " %d", r->fogTable[i]);
     fprintf(f, "\n");
 }
+
+#ifdef __vita__
+u8 g_vita_port_tex_slot[0x20000];
+volatile int g_vita_port_tex_slot_used = 0;
+volatile u32 g_vita_port_tex_slot_gen = 1;
+volatile u32 g_vita_port_tex_dirty_lo = 0x20000u;
+volatile u32 g_vita_port_tex_dirty_hi = 0u;
+
+int gpu3d_port_slot_free(void) {
+    for (int b = 0; b < 4; b++) {
+        u8 c = gG3VramCnt[b];
+        if ((c & 0x80u) && (c & 7u) == 3u && ((c >> 3) & 3u) == 3u) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+void gpu3d_port_slot_write(u32 off, const void *src, u32 len) {
+    if (!src || !len || off + len > 0x20000u) return;
+    if (__atomic_load_n(&g_vita_port_tex_slot_used, __ATOMIC_RELAXED) &&
+        memcmp(g_vita_port_tex_slot + off, src, len) == 0) {
+        return;
+    }
+    memcpy(g_vita_port_tex_slot + off, src, len);
+    u32 end = off + len;
+    u32 lo = __atomic_load_n(&g_vita_port_tex_dirty_lo, __ATOMIC_RELAXED);
+    u32 hi = __atomic_load_n(&g_vita_port_tex_dirty_hi, __ATOMIC_RELAXED);
+    if (off < lo) __atomic_store_n(&g_vita_port_tex_dirty_lo, off, __ATOMIC_RELAXED);
+    if (end > hi) __atomic_store_n(&g_vita_port_tex_dirty_hi, end, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_vita_port_tex_slot_used, 1, __ATOMIC_RELEASE);
+    __atomic_add_fetch(&g_vita_port_tex_slot_gen, 1u, __ATOMIC_RELEASE);
+}
+#endif

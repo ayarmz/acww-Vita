@@ -1,4 +1,13 @@
 #include "ds_div.h"
+#ifdef __vita__
+extern "C" {
+void Port_FtrBeginDraw(void *fieldObjects);
+void Port_FtrRelease(void);
+int Port_FtrDraw(void *fieldObjects, unsigned short *cell, int x, int z, void *mtx);
+const unsigned char *Port_FtrShape(unsigned short *item, int x, int z);
+void Port_FtrSetUnit(int x, int z, unsigned short old, unsigned short item);
+}
+#endif
 #include "host_overlay_vars.h"
 #include "snd/SndSeEmitter.h"
 #include "sys/ProcProfile.h"
@@ -2511,7 +2520,13 @@ BOOL FieldObjectShapeQuery::getUnitShape(s32 *a, s32 *b, s32 *c, s32 x, s32 z) {
         s32 pz = *(volatile s32 *)&z;
         s32 hx = px >> 4;
         s32 hz = pz >> 4;
+#ifdef __vita__
+        u16 *item = (u16 *)BlockMap_GetItemPtr(g, hx, hz, px - (hx << 4), pz - (hz << 4), 0);
+        const u8 *cell = Port_FtrShape(item, px, pz);
+        if (cell == NULL) cell = FieldObj_GetShapeRecord(item);
+#else
         const u8 *cell = FieldObj_GetShapeRecord((u16 *)BlockMap_GetItemPtr(g, hx, hz, px - (hx << 4), pz - (hz << 4), 0));
+#endif
         if (cell != NULL && cell[2] != 0) {
             *a = ((s32)cell[0] << 12) >> 4;
             *b = ((s32)cell[1] << 12) >> 4;
@@ -4088,6 +4103,9 @@ void FieldObj_DrawUnits(O *o, BlockMap *g) {
 #else
     const s32 half = 9, most = 0xfc;
 #endif
+#ifdef __vita__
+    Port_FtrBeginDraw(o);
+#endif
     if (gCamera != 0) {
         l.A = gCameraLookAt;
         FieldPos_SnapToUnitCenter(&l.C, &l.A);
@@ -4189,6 +4207,9 @@ void FieldObj_DrawUnits(O *o, BlockMap *g) {
             case 4:
                 if (TownBlockMap_IsBuried((CellGrid *)g, l.x + i, l.z + j)) {
                     FieldObj_DrawCrack(o, cell, l.m);
+#ifdef __vita__
+                } else if (Port_FtrDraw(o, cell, l.x + i, l.z + j, &l.m)) {
+#endif
                 } else {
                     idx = Item_GetInfoUnk07(cell);
                     FieldObj_DrawModel(o, o->iconModels[idx], l.m);
@@ -4233,6 +4254,9 @@ BOOL FieldObjectManager::onDelete() {
     using ns_0221cb54::PendingUnits_Flush;
     using ns_0221cb54::ModelSet_Release;
 
+#ifdef __vita__
+    Port_FtrRelease();
+#endif
     ModelSet_Release(&iconModelSet);
     ModelSet_Release(&dandelionModelSet);
     ModelSet_Release(&stoneModelSet);
@@ -4551,6 +4575,10 @@ void Field_SetUnitItem(s32 x, s32 y, u32 tile, s32 flag) {
     Scene_InTown();
     g = gSceneBlockMap;
     if (g != 0) {
+#ifdef __vita__
+        u16 *at = (u16 *)BlockMap_GetItemPtr(g, x >> 4, y >> 4, x & 15, y & 15, 0);
+        u16 old = at != 0 ? *at : 0xfff1;
+#endif
         t[0] = 0xfff1;
         t[0] = tile;
         BlockMap_SetItemAtUnit(g, (u16 *)t, x, y, 0);
@@ -4559,6 +4587,9 @@ void Field_SetUnitItem(s32 x, s32 y, u32 tile, s32 flag) {
         } else {
             BlockMap_ClearBuriedAtUnit(g, x, y);
         }
+#ifdef __vita__
+        Port_FtrSetUnit(x, y, old, (u16)tile);
+#endif
     }
 }
 }

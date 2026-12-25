@@ -1,4 +1,9 @@
 #include "ds_div.h"
+#ifdef __vita__
+#include "../../modern/host/vita_config.h"
+#include "../../modern/host/vita_port.h"
+#include "field/Insect.h"
+#endif
 #include "uptr.h"
 // mwcc-version: 1.2/base
 // mwcc-flags: -str reuse
@@ -2208,6 +2213,9 @@ extern "C" s32 PlayerActor_SetWatchMode(s32 a, s32 b) {
             switch (a) {
             case 0:
                 TalkRequest_FinishSlingshot();
+#ifdef __vita__
+                vita_port_set_sling_sky(0);
+#endif
                 (o)->requestWait(3, 1, -1);
                 break;
             case 1:
@@ -2227,6 +2235,9 @@ extern "C" s32 PlayerActor_LocalEndWatch() {
     Obj *o = PlayerActor_Get(4);
     if (o) {
         TalkRequest_FinishSlingshot();
+#ifdef __vita__
+        vita_port_set_sling_sky(0);
+#endif
         if (o->action != 0x77) {
             o->actionPriority = ((Unk_02007694 *)(void *)(o))->getActionDonePriority(o->action);
             (o)->requestWait(3, 1, -1);
@@ -8875,6 +8886,9 @@ extern "C" void PlayerActor_SetupSlingshot(Obj *o) {
         o->actionPriority = ((Unk_02007694 *)(void *)(o))->getActionDonePriority(o->action);
         (o)->requestWait(3, 1, -1);
     } else {
+#ifdef __vita__
+        if (gCommManager->isLocalSlot(o->sessionSlot) && vita_config_get_sling_sky()) vita_port_set_sling_sky(1);
+#endif
         Sky_OnSlingshotFired(o->sessionSlot);
         (o)->startAnimOnce(0x5f, 3, 0);
         HeldItemModel_PlayAnim(&o->heldItemModel, 0x22, 3, 1);
@@ -11696,8 +11710,26 @@ fail:
 }
 
 namespace ns_02204d90 {
+#ifdef __vita__
+extern "C" Insect sFieldInsects[8];
+static BOOL PlayerActor_BugNear(PlayerActor *self) {
+    for (s32 i = 0; i < 8; i++) {
+        Insect *b = &sFieldInsects[i];
+        s32 dx = b->position.x - self->position.x;
+        s32 dz = b->position.z - self->position.z;
+        if (b->kind >= 0 && dx < 0x5000 && dx > -0x5000 && dz < 0x5000 && dz > -0x5000) return TRUE;
+    }
+    return FALSE;
+}
+#endif
 extern "C" BOOL PlayerActor_FieldStartToolAction(PlayerActor *self, s32 mode, VecFx32 *pos) {
     VecFx32 a, z, c, z2, t1, t2;
+#ifdef __vita__
+    if ((mode == 3 || (mode == 4 && !PlayerActor_BugNear(self))) && vita_config_get_tool_shake()) {
+        VecFx32 p = *pos;
+        if (PlayerActor_FieldStartToolAction(self, 0, &p)) return TRUE;
+    }
+#endif
     switch (mode) {
     case 2:
         PlayerActor_RequestAxeSwing(self, 6, -1);
@@ -11779,6 +11811,9 @@ extern "C" BOOL PlayerActor_FieldStartToolAction(PlayerActor *self, s32 mode, Ve
 }
 }
 
+#ifdef __vita__
+extern "C" void Port_FtrReachAhead(void *player, VecFx32 *v);
+#endif
 namespace ns_02204d90 {
 extern "C" BOOL PlayerActor_FieldInteractAt(PlayerActor *self, s32 a) {
     VecFx32 v;
@@ -11799,6 +11834,9 @@ extern "C" BOOL PlayerActor_FieldInteractAt(PlayerActor *self, s32 a) {
             return FALSE;
         }
     }
+#ifdef __vita__
+    Port_FtrReachAhead(self, &v);
+#endif
     if ((self)->startFieldQuery(&v, 0, a)) {
         if ((self)->requestByFieldAnswer(&v, 0)) {
             return TRUE;

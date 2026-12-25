@@ -27,6 +27,10 @@ struct NNSG3dResJntAnm {
 
 
 #include "gfx/CachedModel.h"
+#ifdef __vita__
+#include "gfx/G3dMatData.h"
+#include "../../modern/host/vita_config.h"
+#endif
 // included here, not at the top: the vtable emission order (CachedModel before ModelSet) follows declaration order
 #include "gfx/ModelSet.h"
 #include "gfx/AnimModel.h"
@@ -169,6 +173,15 @@ BOOL CachedModel::loadWithSharedTex(void *a, s32 player, s32 pattern) {
     void *r = ((PatternTexCache *)PatternTexCache_Get())->getPlayerTexKey(player, pattern);
     NNS_G3dForceBindMdlTex(resMdl, r, 0, 0);
     NNS_G3dForceBindMdlPltt(resMdl, r, 0, 0);
+#ifdef __vita__
+    if (vita_config_get_pattern_alpha()) {
+        u8 *mat = (u8 *)resMdl + *(u32 *)((u8 *)resMdl + 8);
+        u8 *ent = mat + 4 + *(u16 *)(mat + 4 + 6);
+        for (u32 i = 0; i < mat[4 + 1]; i++) {
+            ((G3dMatData *)(mat + *(u32 *)(ent + 4 + *(u16 *)ent * i)))->texImageParam |= 1u << 29;
+        }
+    }
+#endif
     Heap_Free(heap, h);
     initRenderObj();
     return TRUE;

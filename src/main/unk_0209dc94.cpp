@@ -1,4 +1,7 @@
 #include "types.h"
+#ifdef __vita__
+#include "../../modern/host/vita_config.h"
+#endif
 #include "save/SaveData.h"
 #include "game/ReddShop.h"
 #include "game/Unk_020aec00.h"
@@ -301,7 +304,11 @@ void SaveData::setupContinue() {
     if (Scene_GetCurrent() == 6) {
         if (VillagerStates_GetBirthdayVisitor() == -1) {
             if (a->testFlag(0x23) == 0) {
+#ifdef __vita__
+                if (a->testFlag(2) != 0 && !vita_config_get_no_resetti()) {
+#else
                 if (a->testFlag(2) != 0) {
+#endif
                     ((PlayerSpNpcRecord *)a->getSpNpcRecord())->addResetCount();
                     TownSessionState_GetResettiFlag(TownSessionState_Get())->set(1);
                 }

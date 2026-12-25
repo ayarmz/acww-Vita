@@ -1,4 +1,11 @@
 #include "uptr.h"
+#ifdef __vita__
+extern "C" {
+int VitaQol_MuseumNext(void);
+void VitaQol_MuseumOpened(int ok);
+void VitaQol_MuseumReset(void);
+}
+#endif
 // mwcc-flags: -str reuse
 #include "types.h"
 #include "gfx/VecFx32.h"
@@ -585,6 +592,9 @@ void SpNpcBlathersTalk::scriptDonationItemChosen() {
     void *o = window;
     SpNpcBlathersMsgLocal m;
     m.msgIndex = 0x22;
+#ifdef __vita__
+    VitaQol_MuseumOpened(MenuCtrl_IsResultOk());
+#endif
     if (MenuCtrl_IsResultOk()) {
         MsgString9B ob;
         pocketSlot = -1;
@@ -663,6 +673,9 @@ void SpNpcBlathersTalk::scriptAppraisalItemChosen() {
     void *o = window;
     SpNpcBlathersMsgLocal m;
     m.msgIndex = 0x22;
+#ifdef __vita__
+    VitaQol_MuseumOpened(MenuCtrl_IsResultOk());
+#endif
     if (MenuCtrl_IsResultOk()) {
         pocketSlot = MenuCtrl_GetIndex();
         item = Pocket_GetItem(pocketSlot);
@@ -899,6 +912,9 @@ void SpNpcBlathersTalk::onMessageEnd(u32) {
         goto end;
     }
     if ((s32)msgIndex < 0xc) {
+#ifdef __vita__
+        VitaQol_MuseumReset();
+#endif
         if (gSaveData.testFlag(0xc)) {
             nextMsg = 0x44;
         } else {
@@ -1004,12 +1020,24 @@ end:;
 }
 
 void SpNpcBlathersTalk::openDonationPicker() {
+#ifdef __vita__
+    if (VitaQol_MuseumNext()) {
+        scriptDonationItemChosen();
+        return;
+    }
+#endif
     ((ActorTalkRequest *)(this))->setPocketFilter(SpNpcBlathers_IsDonatableItem, 0xd, 1);
     ((ActorTalkRequest *)(this))->openSubScene(0);
     setScript(0);
 }
 
 void SpNpcBlathersTalk::openAppraisalPicker() {
+#ifdef __vita__
+    if (VitaQol_MuseumNext()) {
+        scriptAppraisalItemChosen();
+        return;
+    }
+#endif
     ((ActorTalkRequest *)(this))->setPocketFilter(SpNpcBlathers_IsUnidentifiedFossil, 0xd, 1);
     ((ActorTalkRequest *)(this))->openSubScene(0);
     setScript(1);

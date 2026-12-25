@@ -40,6 +40,7 @@ void *NNS_SndArcGetSeqArcSeqParam(u32 seqArc, u32 idx);
 BOOL NNS_SndArcLoadBank(u32 id, void *heap);
 BOOL NNS_SndArcLoadSeqArc(u32 id, void *heap);
 void host_boot_log(const char *msg);
+static inline u32 Vita_MapMelodySeqArc(u32 id);
 #endif
 s32 FX_Div(s32 a, s32 b);
 
@@ -92,7 +93,11 @@ extern "C" void MelodyTrack_PlayNote(MelodyTrack *self, u32 idx) {
     MelodyTrack_Reset(self);
     if (idx > 13) return;
     if (self->handle != NULL) Snd_StopHandle(self, 0);
+#ifdef __vita__
+    Snd_StartSeqArc(idx + 20, Vita_MapMelodySeqArc(0xd3), self);
+#else
     Snd_StartSeqArc(idx + 20, 0xd3, self);
+#endif
 }
 
 // MelodyTrack: set id

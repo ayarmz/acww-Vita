@@ -969,6 +969,12 @@ void FishCatch_StateStart();
 void PlayerActor_MainFtrPull();
 void PlayerActor_MainFtrPushMove();
 void FishCatch_Reset();
+#ifdef __vita__
+void PlayerActor_MainFtrPush();
+void PlayerActor_MainFtrPullMove();
+void PlayerActor_MainStandUpSide1();
+s32 PlayerActor_RequestLieInBed(PlayerActor *o, u32 a, u32 b, u32 c);
+#endif
 void PlayerActor_MainSeatApproach();
 void PlayerActor_MainSitDownFront();
 void PlayerActor_MainSitDownSide2();
@@ -1329,17 +1335,28 @@ PM_02005294 data_020d617c = {{(PMF)nPM::PlayerActor_MainPickUpItem, 0}};
 PM_02005294 data_020d6174 = {{(PMF)nPM::PlayerActor_MainFtrGrabApproach, 0}};
 PM_02005294 data_020d616c = {{(PMF)nPM::PlayerActor_MainFtrHold, 0}};
 PM_02005294 data_020d6164 = {{(PMF)nPM::PlayerActor_MainFtrRotate, 0}};
+#ifdef __vita__
+PM_02005294 data_020d615c = {{(PMF)nPM::PlayerActor_MainFtrPush, 0}};
+PM_02005294 data_020d6154 = {{(PMF)nPM::PlayerActor_MainFtrPull, 0}};
+PM_02005294 data_020d614c = {{(PMF)nPM::PlayerActor_MainFtrPushMove, 0}};
+PM_02005294 data_020d6144 = {{(PMF)nPM::PlayerActor_MainFtrPullMove, 0}};
+#else
 PM_02005294 data_020d615c = {{(PMF)Shared_FishCatch_StateStart, 0}};
 PM_02005294 data_020d6154 = {{(PMF)nPM::PlayerActor_MainFtrPull, 0}};
 PM_02005294 data_020d614c = {{(PMF)nPM::PlayerActor_MainFtrPushMove, 0}};
 PM_02005294 data_020d6144 = {{(PMF)Shared_FishCatch_Reset, 0}};
+#endif
 PM_02005294 data_020d613c = {{(PMF)nPM::PlayerActor_MainSeatApproach, 0}};
 PM_02005294 data_020d6134 = {{(PMF)nPM::PlayerActor_MainSitDownFront, 0}};
 PM_02005294 data_020d612c = {{(PMF)nPM::PlayerActor_MainSitDownSide2, 0}};
 PM_02005294 data_020d64bc = {{(PMF)nPM::PlayerActor_MainSitDownSide1, 0}};
 PM_02005294 data_020d64ac = {{(PMF)nPM::PlayerActor_MainSit, 0}};
 PM_02005294 data_020d6114 = {{(PMF)nPM::PlayerActor_MainStandUpSide2, 0}};
+#ifdef __vita__
+PM_02005294 data_020d5e5c = {{(PMF)nPM::PlayerActor_MainStandUpSide1, 0}};
+#else
 PM_02005294 data_020d5e5c = {{(PMF)Shared_FishShadow_EnterSpawn, 0}};
+#endif
 PM_02005294 data_020d6104 = {{(PMF)nPM::PlayerActor_MainStandUpCheck, 0}};
 PM_02005294 data_020d60fc = {{(PMF)nPM::PlayerActor_MainStandUpFront, 0}};
 PM_02005294 data_020d60f4 = {{(PMF)nPM::PlayerActor_MainStorageOpen, 0}};
@@ -2525,7 +2542,11 @@ void PlayerActor::applyHatChange() {
     if (PlayerHead_GetModelId(&((PlayerActor *)this)->headRef.slot, 1) < 0x9e) {
         ((CachedModel *)(&((PlayerActor *)this)->headModel1))->setFromFile(PlayerHead_GetModelFile(&((PlayerActor *)this)->headRef.slot, 1));
     }
+#ifdef __vita__
+    if (((PlayerActor *)this)->pendingHatBindFace == 0 || ((PlayerActor *)this)->pendingHatBindFace == 2) {
+#else
     if (((PlayerActor *)this)->pendingHatBindFace == 0) {
+#endif
         u32 p = ((u32)((PlayerActor *)this)->eyeTexAnim.curFrame << 4) >> 16;
         u32 q = ((u32)((PlayerActor *)this)->mouthTexAnim.curFrame << 4) >> 16;
         ((MatTexPatAnim *)(&((PlayerActor *)this)->eyeTexAnim))->release();
@@ -2582,8 +2603,16 @@ BOOL PlayerActor::isPosInReach(s32 *pos, u32 idx) {
     return FALSE;
 }
 
+#ifdef __vita__
+extern "C" BOOL FtrMgr_IsTouchingTown(void);
+#endif
 s32 PlayerActor::useHeldTool() {
     using namespace nR;
+#ifdef __vita__
+    if (getHeldToolKind() == 0 && FtrMgr_IsTouchingTown()) {
+        return PlayerActor_FieldUseTool(((PlayerActor *)this)) || PlayerActor_RoomUseTool(((PlayerActor *)this));
+    }
+#endif
     if (Unk_0200f9d4_IsOne(gFieldSceneKind)) {
         return PlayerActor_RoomUseTool(((PlayerActor *)this));
     } else {
@@ -3668,6 +3697,16 @@ void PlayerActor::startFirstAction(s32 *p) {
         requestAct01(9, -1);
         break;
     case 8:
+#ifdef __vita__
+        if (Scene_InUnk6To8()) {
+            nPM::PlayerActor_RequestLieInBed(((PlayerActor *)this), 0, 6, -1);
+        } else {
+            if (!((PlayerActor *)(this))->testActionFlag(0x1b)) {
+                f = 1;
+            }
+            nPM::PlayerActor_RequestLieInBed(((PlayerActor *)this), 1, 6, -1);
+        }
+#else
         if (Scene_InUnk6To8()) {
             Shared_FishShadow_RunAi(((PlayerActor *)this), 0, 6, -1);
         } else {
@@ -3676,6 +3715,7 @@ void PlayerActor::startFirstAction(s32 *p) {
             }
             Shared_FishShadow_RunAi(((PlayerActor *)this), 1, 6, -1);
         }
+#endif
         break;
     case 0x3b:
         PlayerActor_RequestDoorExit(((PlayerActor *)this), 6, -1);
@@ -7767,3 +7807,78 @@ char sPlayerHairPalName[] = "hair_pl";
 char sPlayerShirtTexName[] = "w";
 }
 }
+
+#ifdef __vita__
+extern "C" void Vita_PollPlayerLook(void) {
+    static int s_look_retry_head = 0;
+
+    PlayerActor *actor = (PlayerActor *)PlayerActor_GetActor(4);
+    if (actor == NULL) {
+        for (int i = 0; i < 4 && actor == NULL; i++) {
+            actor = (PlayerActor *)PlayerActor_GetActor(i);
+        }
+    }
+
+    PlayerData *pd = actor != NULL ? (PlayerData *)PlayerActor_GetPlayerData(actor)
+                                   : PlayerData_GetCurrent();
+    if (pd == NULL || !pd->isUsed()) {
+        vita_port_update_player_look(0, 0, 0, 0);
+        s_look_retry_head = 0;
+        return;
+    }
+
+    int gender = pd->getPlayerId()->getGender() ? 1 : 0;
+    int cur_face = (int)pd->getFaceType();
+    int cur_tan = (int)pd->getTan();
+    vita_port_update_player_look(1, gender, cur_face, cur_tan);
+
+    int req_face = 0;
+    int req_tan = 0;
+    if (vita_port_take_look_change(&req_face, &req_tan)) {
+        if (req_face < 0) req_face = 0;
+        if (req_face > 15) req_face = 15;
+        if (req_tan < 0) req_tan = 0;
+        if (req_tan > 7) req_tan = 7;
+
+        pd->setFaceType((u8)req_face);
+        pd->setTan((u8)req_tan);
+
+        if (actor != NULL) {
+            // Update lastPlayDate to today so calcTan(0) in applyHatChange keeps req_tan
+            u8 dt_buf[8];
+            dt_buf[0] = dt_buf[1] = dt_buf[2] = dt_buf[3] = 0;
+            dt_buf[4] = dt_buf[5] = dt_buf[6] = dt_buf[7] = 0;
+            nQ::Clock_GetDateTime(dt_buf);
+            Unk_0200f17c_Date bits;
+            bits.a = dt_buf[5];
+            bits.b = dt_buf[4];
+            bits.c = dt_buf[3];
+            PlayerActor_SetLastPlayDate(actor, pd, &bits);
+
+            ((PlayerFaceTexRef *)(&actor->faceTex))->load(PlayerActor_GetFaceTexIndex(actor));
+            actor->applySkinHairPalette(PlayerActor_GetHairColor(actor), req_tan);
+
+            void *skin_res = nO::NNS_G3dGetTex(PlayerPaletteRef_GetSkin(&actor->skinHairPalette.slot));
+            void *body_tex = nO::NNS_G3dGetTex(PlayerBodyModelRef_GetBuffer(&actor->bodyModelRef.slot));
+            if (skin_res != NULL && body_tex != NULL) {
+                actor->bindPaletteByName(skin_res, body_tex, (void *)"skin_pl", (void *)"skin_pl");
+                TexVramTask *task = PlayerBodyModelRef_GetTexTask(&actor->bodyModelRef.slot);
+                if (task != NULL && task->state != 1) {
+                    task->requestTexResource((u32 *)body_tex, 1);
+                }
+            }
+            s_look_retry_head = 1;
+        }
+        vita_port_update_player_look(1, gender, req_face, req_tan);
+    }
+
+    if (s_look_retry_head && actor != NULL && actor->hatState == 2) {
+        u16 hat = 0xfff1;
+        PlayerActor_GetHat(&hat, actor);
+        if (actor->requestHatChange(&hat, (u8)PlayerActor_GetHairStyle(actor),
+                                    (u8)PlayerActor_GetHairColor(actor), 2)) {
+            s_look_retry_head = 0;
+        }
+    }
+}
+#endif

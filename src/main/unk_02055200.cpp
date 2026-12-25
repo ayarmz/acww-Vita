@@ -448,7 +448,16 @@ TexVramSlot::TexVramSlot() {
 TexVramSlot::~TexVramSlot() {}
 
 // Allocates the texture / 4x4 texture / palette VRAM of the sizes (none for a size 0)
+#ifdef __vita__
+extern "C" int Port_FtrPoolTexKey(u32 size, u32 *key);
+#endif
 BOOL TexVramSlot::alloc(u32 texSize, u32 tex4x4Size, u32 plttSize) {
+#ifdef __vita__
+    u32 portKey;
+    if (texSize != 0 && Port_FtrPoolTexKey(texSize, &portKey)) {
+        texKeyBase = portKey;
+    } else
+#endif
     if (texSize != 0) {
         texKeyBase = data_0213bc10(texSize, 0, 0);
     }

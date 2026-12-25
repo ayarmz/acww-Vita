@@ -181,6 +181,25 @@ int vita_port_get_sky_peek(void) {
     return __atomic_load_n(&g_sky_peek_manual, __ATOMIC_RELAXED);
 }
 
+static volatile int g_sling_sky = 0;
+static volatile int g_museum_hint = 0;
+
+void vita_port_set_sling_sky(int on) {
+    __atomic_store_n(&g_sling_sky, on ? 1 : 0, __ATOMIC_RELAXED);
+}
+
+int vita_port_get_sling_sky(void) {
+    return __atomic_load_n(&g_sling_sky, __ATOMIC_RELAXED);
+}
+
+void vita_port_set_museum_hint(int state) {
+    __atomic_store_n(&g_museum_hint, state, __ATOMIC_RELAXED);
+}
+
+int vita_port_get_museum_hint(void) {
+    return __atomic_load_n(&g_museum_hint, __ATOMIC_RELAXED);
+}
+
 void vita_port_update_game_state(uint8_t scene_id, uint8_t is_outdoor, uint8_t camera_mode,
                                  uint8_t menu_open, uint8_t talk_active, uint8_t main_on_top,
                                  int16_t pitch_off, int16_t yaw_off) {
@@ -282,6 +301,134 @@ void vita_port_set_iris_progress(int progress) {
 
 int vita_port_get_iris_progress(void) {
     return __atomic_load_n(&g_iris_progress, __ATOMIC_RELAXED);
+}
+
+// ---- Cross-thread UI SFX queue (8-slot lock-free ring buffer) ----
+#define VITA_SFX_RING 8u
+static volatile uint32_t g_sfx_ring[VITA_SFX_RING] = { 0 };
+static volatile uint32_t g_sfx_head = 0;
+static volatile uint32_t g_sfx_tail = 0;
+
+void vita_port_play_sfx(uint32_t se_id) {
+    if (se_id == 0) return;
+    uint32_t h = __atomic_load_n(&g_sfx_head, __ATOMIC_RELAXED);
+    uint32_t t = __atomic_load_n(&g_sfx_tail, __ATOMIC_ACQUIRE);
+    if ((h - t) >= VITA_SFX_RING) return;
+    __atomic_store_n(&g_sfx_ring[h & (VITA_SFX_RING - 1u)], se_id, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_sfx_head, h + 1u, __ATOMIC_RELEASE);
+}
+
+uint32_t vita_port_take_sfx(void) {
+    uint32_t t = __atomic_load_n(&g_sfx_tail, __ATOMIC_RELAXED);
+    uint32_t h = __atomic_load_n(&g_sfx_head, __ATOMIC_ACQUIRE);
+    if (t == h) return 0;
+    uint32_t se = __atomic_load_n(&g_sfx_ring[t & (VITA_SFX_RING - 1u)], __ATOMIC_RELAXED);
+    __atomic_store_n(&g_sfx_tail, t + 1u, __ATOMIC_RELEASE);
+    return se;
+}
+
+// ---- Design Editor state ----
+static volatile uint32_t g_design_seq = 0;
+static VitaDesignState g_design_state = { 0 };
+static volatile uint32_t g_design_zoom_x100 = 100u;
+
+void vita_port_update_design_state(const VitaDesignState *st) {
+    if (!st) return;
+    uint32_t seq = __atomic_load_n(&g_design_seq, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_design_seq, seq + 1u, __ATOMIC_RELEASE);
+    g_design_state = *st;
+    __atomic_store_n(&g_design_seq, seq + 2u, __ATOMIC_RELEASE);
+}
+
+void vita_port_clear_design_state(void) {
+    uint32_t seq = __atomic_load_n(&g_design_seq, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_design_seq, seq + 1u, __ATOMIC_RELEASE);
+    memset(&g_design_state, 0, sizeof(g_design_state));
+    __atomic_store_n(&g_design_seq, seq + 2u, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_design_zoom_x100, 100u, __ATOMIC_RELAXED);
+}
+
+void vita_port_get_design_state(VitaDesignState *out) {
+    if (!out) return;
+    VitaDesignState tmp;
+    for (;;) {
+        uint32_t s1 = __atomic_load_n(&g_design_seq, __ATOMIC_ACQUIRE);
+        if (s1 & 1u) continue;
+        tmp = g_design_state;
+        uint32_t s2 = __atomic_load_n(&g_design_seq, __ATOMIC_ACQUIRE);
+        if (s1 == s2) break;
+    }
+    *out = tmp;
+}
+
+void vita_port_set_design_zoom(float zoom) {
+    if (zoom < 1.0f) zoom = 1.0f;
+    if (zoom > 4.0f) zoom = 4.0f;
+    __atomic_store_n(&g_design_zoom_x100, (uint32_t)(zoom * 100.0f + 0.5f), __ATOMIC_RELAXED);
+}
+
+float vita_port_get_design_zoom(void) {
+    return (float)__atomic_load_n(&g_design_zoom_x100, __ATOMIC_RELAXED) * 0.01f;
+}
+
+// ---- Bedroom telephone & live face/tan changer state ----
+static volatile uint32_t g_look_seq = 0;
+static VitaLookState g_look_state = { 0 };
+static volatile uint32_t g_look_req_seq = 0;
+static volatile uint32_t g_look_req_ack = 0;
+static volatile uint32_t g_look_req_packed = 0; // face (0..15) | (tan (0..7) << 8)
+
+void vita_port_set_phone_status(int phone_active, int on_call) {
+    uint32_t seq = __atomic_load_n(&g_look_seq, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_look_seq, seq + 1u, __ATOMIC_RELEASE);
+    g_look_state.phone_active = phone_active ? 1u : 0u;
+    g_look_state.on_call = on_call ? 1u : 0u;
+    __atomic_store_n(&g_look_seq, seq + 2u, __ATOMIC_RELEASE);
+}
+
+void vita_port_update_player_look(int valid, int gender, int face, int tan) {
+    uint32_t seq = __atomic_load_n(&g_look_seq, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_look_seq, seq + 1u, __ATOMIC_RELEASE);
+    g_look_state.valid = valid ? 1u : 0u;
+    g_look_state.gender = gender ? 1u : 0u;
+    g_look_state.face = (uint8_t)(face & 0x0f);
+    g_look_state.tan = (uint8_t)(tan & 0x07);
+    __atomic_store_n(&g_look_seq, seq + 2u, __ATOMIC_RELEASE);
+}
+
+void vita_port_get_look_state(VitaLookState *out) {
+    if (!out) return;
+    VitaLookState tmp;
+    for (;;) {
+        uint32_t s1 = __atomic_load_n(&g_look_seq, __ATOMIC_ACQUIRE);
+        if (s1 & 1u) continue;
+        tmp = g_look_state;
+        uint32_t s2 = __atomic_load_n(&g_look_seq, __ATOMIC_ACQUIRE);
+        if (s1 == s2) break;
+    }
+    *out = tmp;
+}
+
+void vita_port_request_look_change(int face, int tan) {
+    if (face < 0) face = 0;
+    if (face > 15) face = 15;
+    if (tan < 0) tan = 0;
+    if (tan > 7) tan = 7;
+    uint32_t packed = (uint32_t)face | ((uint32_t)tan << 8);
+    __atomic_store_n(&g_look_req_packed, packed, __ATOMIC_RELAXED);
+    uint32_t seq = __atomic_load_n(&g_look_req_seq, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_look_req_seq, seq + 1u, __ATOMIC_RELEASE);
+}
+
+int vita_port_take_look_change(int *face, int *tan) {
+    uint32_t seq = __atomic_load_n(&g_look_req_seq, __ATOMIC_ACQUIRE);
+    uint32_t ack = __atomic_load_n(&g_look_req_ack, __ATOMIC_RELAXED);
+    if (seq == ack) return 0;
+    uint32_t packed = __atomic_load_n(&g_look_req_packed, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_look_req_ack, seq, __ATOMIC_RELEASE);
+    if (face) *face = (int)(packed & 0x0fu);
+    if (tan) *tan = (int)((packed >> 8) & 0x07u);
+    return 1;
 }
 
 #endif

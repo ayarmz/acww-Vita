@@ -45,6 +45,7 @@ extern "C" {
     BOOL TalkRequest_IsActive(void);
     extern volatile u32 gGfxMainOnTop;
     void gpu3d_vita_set_inv_view(const s32 inv_view[12]);
+    void Vita_PollPlayerLook(void);
 }
 #endif
 
@@ -364,6 +365,10 @@ BOOL Camera::onCreate() {
     return TRUE;
 }
 
+#if defined(__vita__) && defined(ACWW_VITA_PERF_LOG)
+extern "C" void vita_perf_set_acre(short ax, short az);
+#endif
+
 BOOL Camera::onExecute() {
 #ifdef __vita__
     {
@@ -378,10 +383,19 @@ BOOL Camera::onExecute() {
         const BOOL talk_active = TalkRequest_IsActive();
         const BOOL free_cam = (mode == 0 && !menu_open && !talk_active && gGfxMainOnTop == 0 &&
                                sid != 0x2c && sid != 0x2d && sid != 0x3f);
-        if (!free_cam) {
+        const BOOL sling_sky = (is_outdoor && mode == 0 && !menu_open && gGfxMainOnTop == 0 &&
+                                cfg.qol_sling_sky && vita_port_get_sling_sky() &&
+                                sid != 0x2c && sid != 0x2d && sid != 0x3f);
+        if (!free_cam && !sling_sky) {
             vita_port_set_sky_peek(0);
         }
-        if (free_cam) {
+        if (sling_sky) {
+            const s32 target_pitch = -0x1400;
+            const s32 dpitch = target_pitch - (s32)pitchOffset;
+            pitchOffset = (s16)((s32)pitchOffset + (dpitch >= 0 ? (dpitch + 1) / 2 : (dpitch - 1) / 2));
+            yawOffset = (s16)(((s32)yawOffset * 3) / 4);
+            if (yawOffset > -8 && yawOffset < 8) yawOffset = 0;
+        } else if (free_cam) {
             const s32 qx = (rx * (rx < 0 ? -rx : rx)) / 127;
             const s32 qy = (ry * (ry < 0 ? -ry : ry)) / 127;
             const s32 max_yaw = is_outdoor ? 0x1200 : 0x1A00;
@@ -416,11 +430,15 @@ BOOL Camera::onExecute() {
             pitchOffset,
             yawOffset
         );
+        Vita_PollPlayerLook();
     }
 #endif
     s32 v[4];
     updateMode();
     Camera_GetLookAtPoint((VecFx32 *)v, this);
+#if defined(__vita__) && defined(ACWW_VITA_PERF_LOG)
+    vita_perf_set_acre((short)(v[0] >> 17), (short)(v[2] >> 17));
+#endif
     WorldCurve_Update(&gWorldCurve, (VecFx32 *)v);
     return TRUE;
 }
@@ -456,6 +474,8 @@ BOOL Camera::onDraw() {
 BOOL Camera::onDelete() {
 #ifdef __vita__
     vita_port_set_sky_peek(0);
+    vita_port_set_sling_sky(0);
+    vita_port_set_phone_status(0, 0);
     vita_port_update_game_state((uint8_t)Scene_GetCurrent(), 0, 0, 0, 0, 0, 0, 0);
 #endif
     gCamera = 0;

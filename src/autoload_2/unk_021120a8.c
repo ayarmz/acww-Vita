@@ -36,7 +36,14 @@ static inline void GXi_DmaCopy32Async(s32 dmaNo, const void *src, void *dest, u3
 // GX_LoadTex
 void GX_LoadTex(const void *pSrc, u32 dstSlotOffset, u32 szByte) {
 #ifdef __vita__
-    if (!data_021fcbf4 || !szByte) return;
+    extern int gpu3d_port_slot_free(void);
+    extern void gpu3d_port_slot_write(u32 off, const void *src, u32 len);
+    if (!pSrc || !szByte) return;
+    if (dstSlotOffset >= 0x60000u && dstSlotOffset + szByte <= 0x80000u && gpu3d_port_slot_free()) {
+        gpu3d_port_slot_write(dstSlotOffset - 0x60000u, pSrc, szByte);
+        return;
+    }
+    if (!data_021fcbf4) return;
     if (data_021fcc04 && dstSlotOffset + szByte >= data_021fcc08) {
         if (dstSlotOffset >= data_021fcc08) {
             MIi_CpuCopy32(pSrc, host_vram_lcdc_direct(data_021fcc04 + dstSlotOffset - data_021fcc08, szByte), szByte);

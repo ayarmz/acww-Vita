@@ -232,6 +232,10 @@ void *Gfx3d_CopyTex(void *tex, void *heap);
 void MI_CpuCopy8(const void *src, void *dst, u32 n);
 s32 Scene_GetCurrent();
 BOOL Scene_InHouseRoom(void);
+#ifdef __vita__
+BOOL Scene_InTown(void);
+BOOL TownBlockMap_IsBuried(void *g, s32 x, s32 z);
+#endif
 BOOL Scene_InUnk6To8(void);
 BOOL SceneId_IsHouseRoom(s32 scene);
 BOOL SceneId_IsVillagerHouse(u32 scene);
@@ -1282,6 +1286,10 @@ extern "C" void FtrActor_CalcWorldMtx(FtrActor *self, VecFx32 *a, s32 b) {
     }
 }
 
+#ifdef __vita__
+extern "C" BOOL Scene_InTown();
+extern "C" s32 WorldCurve_ToCurved(VecFx32 *out, const VecFx32 *in);
+#endif
 // @02208554
 extern "C" void FtrActor_UpdateMtx(FtrActor *self) {
     if (self->isPreview()) {
@@ -1297,6 +1305,16 @@ extern "C" void FtrActor_UpdateMtx(FtrActor *self) {
     } else {
         FtrActor_CalcWorldMtx(self, 0, 0);
         self->worldMtx = data_021f47e0;
+#ifdef __vita__
+        if (Scene_InTown() && !self->stackLink.isAttached()) {
+            VecFx32 c;
+            s32 r = WorldCurve_ToCurved(&c, &self->position);
+            Mtx43_SetTranslate(&data_021f47e0, c.x, c.y, c.z);
+            Mtx43_RotateX(&data_021f47e0, r);
+            Mtx43_RotateY(&data_021f47e0, self->rotY);
+            Mtx43_Translate(&data_021f47e0, self->modelOffset.x, self->modelOffset.y, self->modelOffset.z);
+        }
+#endif
         if (self->footprint == 1) {
             Mtx43_Translate(&data_021f47e0, func_01ffcb0c(0x1000 - self->drawScale, 0x1000), 0, 0);
         }
@@ -1459,7 +1477,12 @@ void FtrActor::setupFromSpawnArg() {
         VecFx32 p1, p2, r;
         volatile VecFx32 q;
         if (!isPreview()) {
+#ifdef __vita__
+            extern s32 gFtrSpawnBlockX, gFtrSpawnBlockZ;
+            FieldPos_FromBlockUnitCenter(&position, gFtrSpawnBlockX, gFtrSpawnBlockZ, f.bits.tileX, f.bits.tileZ);
+#else
             FieldPos_FromBlockUnitCenter(&position, 0, 0, f.bits.tileX, f.bits.tileZ);
+#endif
             position.y = FtrMgr_GetSurfaceHeightAtPos(&position);
             drawScale = 0x1000;
             drawScaleY = 0x1000;
@@ -1795,6 +1818,11 @@ void FtrActor::updateLamp() {
                 }
             }
         }
+#ifdef __vita__
+        else if (Scene_InTown()) {
+            lampMat.setLit(switchState.isOn(), 1, lightKind == 1 ? 1 : 0);
+        }
+#endif
     }
     lampMat.updateEmission();
 }
@@ -1817,6 +1845,11 @@ void FtrActor::releaseRoomLight() {
 
 // @02207650
 extern "C" s32 FtrActor_GetDragSe(void) {
+#ifdef __vita__
+    if (Scene_InTown()) {
+        return 0x4c1;
+    }
+#endif
     if (Unk_ov004_02207650_IsOne(gFieldSceneKind)) {
         u16 *p = RoomShell_GetCarpet();
         if (Unk_ov004_02207650_InRange(p)) {
@@ -1880,7 +1913,11 @@ BOOL FtrActor::canMoveTo(VecFx32 *a, s32 b) {
     if (netRequestPending != 0) {
         return FALSE;
     }
-    if (!Scene_InHouseRoom()) {
+    if (!Scene_InHouseRoom()
+#ifdef __vita__
+        && !Scene_InTown()
+#endif
+    ) {
         return FALSE;
     }
     if (!FtrActor_TestPlayerUnk()) {
@@ -1919,14 +1956,34 @@ BOOL FtrActor::canMoveTo(VecFx32 *a, s32 b) {
         y = c1.get(i)->y;
         s32 hx = x >> 4;
         s32 hy = y >> 4;
+#ifdef __vita__
+        if (Scene_InTown()) {
+            if (x < 0 || y < 0 || x >= grid->width * 16 || y >= grid->height * 16) UNK_OV004_022072B4_FAIL()
+            if (TownBlockMap_IsBuried(grid, x, y)) UNK_OV004_022072B4_FAIL()
+            if (b == 0 && (x1 < 0 || y1 < 0 || x1 >= grid->width * 16 || y1 >= grid->height * 16)) UNK_OV004_022072B4_FAIL()
+        }
+#endif
         cell1 = BlockMap_GetItemPtr(grid, hx, hy, x - (hx << 4), y - (hy << 4), 0);
+#ifdef __vita__
+        if (Scene_InTown() && cell1 == 0) UNK_OV004_022072B4_FAIL()
+#endif
         if (a == 0 && x0 == x && y0 == y) UNK_OV004_022072B4_FAIL()
         if (a == 0) {
             y2 = c2.get(i)->y;
             x2 = c2.get(i)->x;
             s32 hx2 = x2 >> 4;
             s32 hy2 = y2 >> 4;
+#ifdef __vita__
+            if (Scene_InTown()) {
+                if (x2 < 0 || y2 < 0 || x2 >= grid->width * 16 || y2 >= grid->height * 16) UNK_OV004_022072B4_FAIL()
+                if (TownBlockMap_IsBuried(grid, x2, y2)) UNK_OV004_022072B4_FAIL()
+                if (!Ground_CanPlaceItem(x2, y2)) UNK_OV004_022072B4_FAIL()
+            }
+#endif
             u16 *cell2 = BlockMap_GetItemPtr(grid, hx2, hy2, x2 - (hx2 << 4), y2 - (hy2 << 4), 0);
+#ifdef __vita__
+            if (Scene_InTown() && cell2 == 0) UNK_OV004_022072B4_FAIL()
+#endif
             if (cell2 && *cell2 != 0xfff1) UNK_OV004_022072B4_FAIL()
         }
         if (cell1 && *cell1 != 0xfff1) UNK_OV004_022072B4_FAIL()

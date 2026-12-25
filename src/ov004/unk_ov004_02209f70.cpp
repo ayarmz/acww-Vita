@@ -2326,7 +2326,12 @@ BOOL FtrGyroid::enterFtrAct01() {
             syncStartFrames = 0;
         } else {
             setSyncState(2);
+#ifdef __vita__
+            s32 gb = RoomFtrState_GetGyroidBeat(a, b, Scene_GetCurrent());
+            u32 r5 = (gb >= 0 ? (u32)gb : Snd_BgmSyncReadBeat()) & 0xf;
+#else
             u32 r5 = RoomFtrState_GetGyroidBeat(a, b, Scene_GetCurrent()) & 0xf;
+#endif
             setSyncStartBeat((u8)r5);
             actAid = r5;
             void *q = FtrMoveAnim_GetHaniwaAnim((FtrMoveAnim *)FurnitureManager_GetMoveAnim());
@@ -2941,6 +2946,9 @@ extern "C" {
 #define gSaveVillagers HOST_LABEL(u8 (*)[], gSaveVillagers)
 s32 Scene_InVillagerHouse();
 s32 Scene_InHouseRoom();
+#ifdef __vita__
+BOOL Scene_InTown();
+#endif
 void *SaveVillagers_Get(void *p, s32 a);
 u32 Villager_GetInfo4d(void *v);
 s32 FtrActor_TestPlayerUnk();
@@ -3185,7 +3193,11 @@ BOOL FtrStereo::setTalkAct(s32 a) {
 void FtrStereo::onInteractionEvent(u32 a, u8 b) {
     switch (a) {
     case 1:
-        if (p18::Scene_InHouseRoom() && p18::FtrActor_TestPlayerUnk()) {
+        if ((p18::Scene_InHouseRoom()
+#ifdef __vita__
+             || p18::Scene_InTown()
+#endif
+            ) && p18::FtrActor_TestPlayerUnk()) {
             setTalkAct(1);
         } else {
             setTalkAct(3);
@@ -3200,7 +3212,13 @@ void FtrStereo::onInteractionEvent(u32 a, u8 b) {
 void FtrStereo::stopSong(u32 a, BOOL b) {
     if (songPlaying != 0) {
         if (a < 0x46) {
+#ifdef __vita__
+            if (!p18::Scene_InTown()) {
+                Bgm_Release(a + 0xb0);
+            }
+#else
             Bgm_Release(a + 0xb0);
+#endif
             if (b) {
                 u16 v = 0xfff1;
                 HouseRoom_SetCurrentSong(&v);
@@ -3213,13 +3231,32 @@ void FtrStereo::stopSong(u32 a, BOOL b) {
 void FtrStereo::startSong(u32 a) {
     if (songPlaying == 0) {
         if (a < 0x46) {
+#ifdef __vita__
+            if (!p18::Scene_InTown()) {
+                Bgm_Request(0x11, a + 0xb0, 0x7f, 0);
+            }
+#else
             Bgm_Request(0x11, a + 0xb0, 0x7f, 0);
+#endif
             u16 v = Unk_ov004_0220ec30_Val(a);
             HouseRoom_SetCurrentSong(&v);
             songPlaying = 1;
         }
     }
 }
+
+#ifdef __vita__
+extern "C" s32 FtrActor_PredIsStereo(FtrActor *p);
+extern "C" s32 FtrStereo_GetPlayingSong(FtrActor *o) {
+    if (o != NULL && FtrActor_PredIsStereo(o)) {
+        FtrStereo *st = (FtrStereo *)o;
+        if (st->songPlaying != 0 && st->curSong < 0x46) {
+            return (s32)st->curSong;
+        }
+    }
+    return -1;
+}
+#endif
 
 BOOL FtrStereo::onDelete() {
     BOOL t = isRemoving();
@@ -4037,6 +4074,7 @@ BOOL FtrBed::enterFtrAct03() {
 
 void FtrBed::execFtrAct02() {
     void *o = ((FtrContactSet *)(FtrContactSet_GetInstance()))->findContact(this);
+    if (o == 0) return;
     s16 v = ((FtrContact *)(o))->getPushAngle();
     Unk_ov004_0221076c_R *a = (Unk_ov004_0221076c_R *)((FtrContact *)(o))->getContactPoint();
     Unk_ov004_0221076c_R *b = (Unk_ov004_0221076c_R *)((FtrContact *)(o))->getContactPoint();

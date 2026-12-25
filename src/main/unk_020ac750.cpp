@@ -1,4 +1,7 @@
 #include "uptr.h"
+#ifdef __vita__
+#include "../../modern/host/vita_config.h"
+#endif
 #include "host_labels.h"
 // mwcc-flags: -str reuse
 #include "types.h"
@@ -892,6 +895,9 @@ extern "C" int NookShop_GetEarnedLevel(NookShop *self) {
     if (self->sales >= NookShop_GetUpgradeSales(self, t)) {
         int r = NookShop_HasVisitorBought(&data_021ed104);
         if (t == 2) {
+#ifdef __vita__
+            if (vita_config_get_nook_solo()) r = 1;
+#endif
             if (r != 0) return t + 1;
         } else {
             return t + 1;
@@ -1017,7 +1023,11 @@ extern "C" void NookShop_UpdateDaily(NookShop *self, int force) {
     NookShop_Restock(self, d.year, d.month, d.day);
     ok = 1;
     int cnt = PlayerDataArray_CountUsed(gSavePlayers);
+#ifdef __vita__
+    if (cnt != 0 && (cnt != 1 || vita_config_get_nook_solo())) {
+#else
     if (cnt != 0 && cnt != 1) {
+#endif
         for (i = 0; i < 4; i++) {
             p = PlayerData_GetResident(gSavePlayers, i);
             if (p != 0 && ((PlayerData *)(p))->isUsed() != 0 && ((PlayerData *)(p))->testFlag(1) == 0) {

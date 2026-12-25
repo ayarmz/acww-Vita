@@ -72,7 +72,20 @@ extern const FtrFootprintShape sFtrFootprint1x1;
 extern const FtrFootprintShape sFtrFootprint2x1;
 extern const FtrFootprintShape sFtrFootprint2x2;
 
+extern "C" {
+#ifdef __vita__
+BOOL Scene_InTown();
+#endif
+}
+
 inline BOOL IsOne(u8 v) { return v == 1 ? TRUE : FALSE; }
+inline BOOL FtrSync_HasLiveActors() {
+#ifdef __vita__
+    return IsOne(gFieldSceneKind) || Scene_InTown();
+#else
+    return IsOne(gFieldSceneKind);
+#endif
+}
 inline BOOL Range(u16 *p, u32 lo, u32 hi) {
     BOOL r = FALSE;
     if (*p >= lo && *p <= hi) r = TRUE;
@@ -382,7 +395,7 @@ Unk_0205242c_Item data_021c4e4c[2] = { Unk_0205242c_Item(0, 0), Unk_0205242c_Ite
 Unk_0205242c_Item data_021c4e8c[4] = { Unk_0205242c_Item(0, 0), Unk_0205242c_Item(1, 0), Unk_0205242c_Item(0, 1), Unk_0205242c_Item(1, 1) };
 
 extern "C" s32 FtrSync_ApplyState(u8 a, s32 b, s32 c, s32 d, u8 e, bool f, bool g, bool h, volatile u8 i) {
-    if (IsOne(gFieldSceneKind) && a == Scene_GetCurrent()) {
+    if (FtrSync_HasLiveActors() && a == Scene_GetCurrent()) {
         FtrActor *o = FtrActorGrid_GetInstance()->getActor(b, c, d);
         if (o) {
             return o->changeAct(e, i);
@@ -468,7 +481,7 @@ extern "C" void FtrSync_OnTopItemRecord(s32 a, Unk_020520a8_W *w) {
 static BOOL FtrActor_IsGyroidPred(FtrActor *o) { return o->isGyroid(); }
 
 extern "C" void FtrSync_ToggleGyroidAt(u8 a, s32 b, s32 c, u8 d, u8 e) {
-    if (a == Scene_GetCurrent() && IsOne(gFieldSceneKind)) {
+    if (a == Scene_GetCurrent() && FtrSync_HasLiveActors()) {
         {
             FtrActor *o = FtrActorGrid_GetInstance()->getActor(b, c, d);
             if (o) {
@@ -524,6 +537,9 @@ extern "C" s32 FtrSync_SendState(u32 a, u32 b, u32 c, u32 d, u8 e, u8 f, s32 g) 
     u32 r5 = (g != 4) ? 1 : 0;
     FtrActor *o = FtrActorGrid_GetInstance()->getActor(a, b, c);
     if (!o) return 0;
+#ifdef __vita__
+    if (Scene_InTown()) return 1;
+#endif
     if (gCommManager->isOnline() && o && !((FtrActor *)(o))->isPreview()) {
         u32 t = o->getActSwitchState(d);
         w = (w & ~0x3f) | (Scene_GetCurrent() & 0x3f);
@@ -552,7 +568,7 @@ extern "C" s32 FtrSync_SendState(u32 a, u32 b, u32 c, u32 d, u8 e, u8 f, s32 g) 
 
 extern "C" s32 FtrSync_ChangeAct(FtrActor *a, s32 b, u8 c, u8 d) {
     s32 x, y;
-    if (IsOne(gFieldSceneKind)) {
+    if (FtrSync_HasLiveActors()) {
         if (a->findOwnTile(&x, &y, 0, 0)) {
             return FtrSync_ChangeActAt(x, y, FtrActor_GetLayer(a), b, c, d, 1);
         }
@@ -561,7 +577,7 @@ extern "C" s32 FtrSync_ChangeAct(FtrActor *a, s32 b, u8 c, u8 d) {
 }
 
 extern "C" s32 FtrSync_ChangeActAt(s32 a, s32 b, s32 c, s32 d, u8 e, u8 f, u8 g) {
-    if (!IsOne(gFieldSceneKind)) return 0;
+    if (!FtrSync_HasLiveActors()) return 0;
     FtrActor *o = FtrActorGrid_GetInstance()->getActor(a, b, c);
     if (!o) return 0;
     o->changeAct(d, e);
@@ -573,7 +589,7 @@ extern "C" s32 FtrSync_ChangeActAt(s32 a, s32 b, s32 c, s32 d, u8 e, u8 f, u8 g)
 
 extern "C" s32 FtrSync_RequestAct(FtrActor *a, s32 b, u8 c, u8 d) {
     s32 x, y;
-    if (IsOne(gFieldSceneKind)) {
+    if (FtrSync_HasLiveActors()) {
         if (a->findOwnTile(&x, &y, 0, 0)) {
             return FtrSync_RequestActAt(x, y, FtrActor_GetLayer(a), b, c, d, 1);
         }
@@ -587,7 +603,7 @@ extern "C" s32 FtrSync_RequestActAt(s32 a, s32 b, s32 c, s32 d, u8 e, u8 f, u8 g
     if (s->isOnline() == 0 || s->isMyAid(0) != 0) {
         return FtrSync_ChangeActAt(a, b, c, d, e, f, g);
     }
-    if (!(gFieldSceneKind == 1 ? TRUE : FALSE)) {
+    if (!FtrSync_HasLiveActors()) {
         return 0;
     }
     p = FtrActorGrid_GetInstance()->getActor(a, b, c);
@@ -613,7 +629,7 @@ extern "C" void FtrSync_PlaceFurniture(s32 a, s32 b, s32 c, s32 d, s32 e, s32 f,
     s32 off;
     u32 idx;
     loc[0] = *h;
-    if ((gFieldSceneKind == 1 ? TRUE : FALSE) && a == Scene_GetCurrent()) {
+    if (FtrSync_HasLiveActors() && a == Scene_GetCurrent()) {
         o = gSceneBlockMap;
     } else {
         o = BlockMap_GetForArea(a);
@@ -643,7 +659,11 @@ extern "C" void FtrSync_PlaceFurniture(s32 a, s32 b, s32 c, s32 d, s32 e, s32 f,
             RoomFtrState_SetGyroidBeat(x, y, g, a);
         }
     }
-    if (gCommManager->isOnline() != 0 && i != 0) {
+    if (gCommManager->isOnline() != 0 && i != 0
+#ifdef __vita__
+        && !Scene_InTown()
+#endif
+    ) {
         CommManager *t;
         bits.x = b;
         bits.y = c;
@@ -669,7 +689,7 @@ extern "C" void FtrSync_RemoveFurniture(s32 a, s32 b, s32 c, s32 d, s32 e, u16 *
     Unk_0205242c_Self pk;
     u32 bits;
     loc[0] = *f;
-    if ((gFieldSceneKind == 1 ? TRUE : FALSE) && a == Scene_GetCurrent()) {
+    if (FtrSync_HasLiveActors() && a == Scene_GetCurrent()) {
         o = gSceneBlockMap;
     } else {
         o = BlockMap_GetForArea(a);
@@ -705,7 +725,11 @@ extern "C" void FtrSync_RemoveFurniture(s32 a, s32 b, s32 c, s32 d, s32 e, u16 *
             RoomFtrState_RemoveGyroidBeat(x, y, a);
         }
     }
-    if (gCommManager->isOnline() != 0 && h != 0) {
+    if (gCommManager->isOnline() != 0 && h != 0
+#ifdef __vita__
+        && !Scene_InTown()
+#endif
+    ) {
         CommManager *t;
         bits = (bits & ~1) | (d & 1);
         bits = (bits & ~0x1e) | ((b & 0xf) << 1);
