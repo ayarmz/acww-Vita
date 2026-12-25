@@ -47,6 +47,177 @@ static u32 obj_texel(const Engine *e, u32 dispcnt, u16 a0, u16 a2, u32 u, u32 v,
     return idx ? (u32)OBJ_SRC_PALETTE << 16 | ((a2 >> 12) * 16u + idx) : 0;
 }
 
+static u8 sOamCount[2];
+static u8 sOamLineHas[2][SCREEN_H];
+
+typedef struct {
+    u16 a0, a1, a2;
+    s16 x0;
+    s16 pa, pb, pc, pd;
+    u8 index;
+    u8 y0;
+    u8 w, h;
+    u8 bw, bh;
+    u8 prio;
+    u8 mode;
+    u8 flags;  // bit 0: affine, bit 1: mosaic
+} ActiveOam;
+
+static ActiveOam sOamList[2][128];
+
+void gpu2d_obj_prepare(int eng_num, const u8 *oam) {
+    int n = eng_num & 1;
+    u8 *lineHas = sOamLineHas[n];
+    memset(lineHas, 0, SCREEN_H);
+    int cnt = 0;
+    for (int i = 0; i < 128; i++) {
+        const u8 *o = oam + i * 8;
+        u16 a0 = (u16)(o[0] | o[1] << 8);
+        u16 a1 = (u16)(o[2] | o[3] << 8);
+        u16 a2 = (u16)(o[4] | o[5] << 8);
+        int affine = a0 & 0x100;
+        int mode = a0 >> 10 & 3;
+        int shape = a0 >> 14;
+        if ((!affine && (a0 & 0x200)) || shape == 3) continue;
+        if (mode == 3 && !(a2 >> 12)) continue;
+        int w = kObjW[shape][a1 >> 14];
+        int h = kObjH[shape][a1 >> 14];
+        int bw = w, bh = h;
+        if (affine && (a0 & 0x200)) { bw *= 2; bh *= 2; }
+        int x0 = a1 & 0x1ff;
+        if (x0 >= 256) x0 -= 512;
+        if (x0 + bw <= 0 || x0 >= SCREEN_W) continue;
+        int y0 = a0 & 0xff;
+        if (y0 >= SCREEN_H && y0 + bh <= 256) continue;
+        ActiveOam *ao = &sOamList[n][cnt++];
+        ao->a0 = a0;
+        ao->a1 = a1;
+        ao->a2 = a2;
+        ao->x0 = (s16)x0;
+        ao->index = (u8)i;
+        ao->y0 = (u8)y0;
+        ao->w = (u8)w;
+        ao->h = (u8)h;
+        ao->bw = (u8)bw;
+        ao->bh = (u8)bh;
+        ao->prio = (u8)(a2 >> 10 & 3);
+        ao->mode = (u8)mode;
+        ao->flags = (u8)((affine ? 1 : 0) | (((a0 & 0x1000) && mode != 2) ? 2 : 0));
+        if (affine) {
+            const u8 *g = oam + (a1 >> 9 & 31) * 32;
+            ao->pa = (s16)(g[6] | g[7] << 8);
+            ao->pb = (s16)(g[14] | g[15] << 8);
+            ao->pc = (s16)(g[22] | g[23] << 8);
+            ao->pd = (s16)(g[30] | g[31] << 8);
+        } else {
+            ao->pa = 0x100; ao->pb = 0; ao->pc = 0; ao->pd = 0x100;
+        }
+        if (y0 < SCREEN_H) {
+            int y1 = y0 + bh;
+            if (y1 > SCREEN_H) y1 = SCREEN_H;
+            memset(lineHas + y0, 1, (size_t)(y1 - y0));
+        }
+        if (y0 + bh > 256) {
+            int y1 = y0 + bh - 256;
+            if (y1 > SCREEN_H) y1 = SCREEN_H;
+            memset(lineHas, 1, (size_t)y1);
+        }
+    }
+    sOamCount[n] = (u8)cnt;
+}
+
+int gpu2d_obj_line_has_any(int eng_num, int line) {
+    return sOamLineHas[eng_num & 1][line];
+}
+
+int gpu2d_render_obj_line_prepared(Engine *e, int line, ObjLine *dst) {
+    u32 dispcnt = reg32(e, REG_DISPCNT);
+    if (line == 0) e->objMosaicLine = e->objMosaicCount = 0;
+    int n = e->num & 1;
+    if (!(dispcnt & 0x1000) || !sOamLineHas[n][line]) {
+        return 0;
+    }
+    memset(dst, 0, sizeof *dst);
+    int cnt = sOamCount[n];
+    const ActiveOam *list = sOamList[n];
+    int prohibitBitmap = (dispcnt & 0x60) == 0x60;
+    for (int k = 0; k < cnt; k++) {
+        const ActiveOam *ao = &list[k];
+        s32 rel = (line - ao->y0) & 0xff;
+        if (rel >= ao->bh) continue;
+        int mode = ao->mode;
+        if (mode == 3 && prohibitBitmap) continue;
+        int mosaic = (ao->flags >> 1) & 1;
+        if (mosaic) {
+            rel = (e->objMosaicLine - ao->y0) & 0xff;
+        }
+        u16 a0 = ao->a0, a1 = ao->a1, a2 = ao->a2;
+        s32 x0 = ao->x0, w = ao->w, h = ao->h, bw = ao->bw, bh = ao->bh;
+        u32 prio = ao->prio;
+        u32 i = ao->index;
+        int affine = ao->flags & 1;
+        s32 px0 = x0 < 0 ? -x0 : 0;
+        s32 px1 = x0 + bw > SCREEN_W ? SCREEN_W - x0 : bw;
+        if (affine) {
+            s32 pa = ao->pa, pb = ao->pb, pc = ao->pc, pd = ao->pd;
+            s32 dy = rel - bh / 2;
+            s32 half_bw = bw / 2, half_w = w / 2, half_h = h / 2;
+            for (s32 px = px0; px < px1; px++) {
+                s32 sx = x0 + px;
+                s32 dx = px - half_bw;
+                s32 u = ((pa * dx + pb * dy) >> 8) + half_w;
+                s32 v = ((pc * dx + pd * dy) >> 8) + half_h;
+                if (u < 0 || u >= w || v < 0 || v >= h) continue;
+                u32 c = obj_texel(e, dispcnt, a0, a2, (u32)u, (u32)v, (u32)w);
+                if (mode != 2) {
+                    u16 key = (u16)(prio * 128 + i + 1);
+                    if (key > dst->coverKey[sx]) {
+                        dst->coverKey[sx] = key;
+                        if (!dst->source[sx]) dst->mosaic[sx] = (u8)mosaic;
+                    }
+                }
+                if (!c) continue;
+                if (mode == 2) { dst->window[sx] = 1; continue; }
+                if (dst->source[sx] && prio >= dst->prio[sx]) continue;
+                dst->value[sx] = (u16)c;
+                dst->source[sx] = (u8)(c >> 16);
+                dst->prio[sx] = (u8)prio;
+                dst->kind[sx] = mode == 1 ? OBJ_SEMI_TRANSPARENT : mode == 3 ? OBJ_BITMAP : OBJ_NORMAL;
+                dst->alpha[sx] = (u8)(a2 >> 12);
+                dst->index[sx] = (u8)i;
+                dst->mosaic[sx] = (u8)mosaic;
+            }
+        } else {
+            s32 v = (a1 & 0x2000) ? h - 1 - rel : rel;
+            int hflip = (a1 & 0x1000) != 0;
+            for (s32 px = px0; px < px1; px++) {
+                s32 sx = x0 + px;
+                s32 u = hflip ? w - 1 - px : px;
+                if (u < 0) continue;
+                u32 c = obj_texel(e, dispcnt, a0, a2, (u32)u, (u32)v, (u32)w);
+                if (mode != 2) {
+                    u16 key = (u16)(prio * 128 + i + 1);
+                    if (key > dst->coverKey[sx]) {
+                        dst->coverKey[sx] = key;
+                        if (!dst->source[sx]) dst->mosaic[sx] = (u8)mosaic;
+                    }
+                }
+                if (!c) continue;
+                if (mode == 2) { dst->window[sx] = 1; continue; }
+                if (dst->source[sx] && prio >= dst->prio[sx]) continue;
+                dst->value[sx] = (u16)c;
+                dst->source[sx] = (u8)(c >> 16);
+                dst->prio[sx] = (u8)prio;
+                dst->kind[sx] = mode == 1 ? OBJ_SEMI_TRANSPARENT : mode == 3 ? OBJ_BITMAP : OBJ_NORMAL;
+                dst->alpha[sx] = (u8)(a2 >> 12);
+                dst->index[sx] = (u8)i;
+                dst->mosaic[sx] = (u8)mosaic;
+            }
+        }
+    }
+    return 1;
+}
+
 void gpu2d_render_obj_line(Engine *e, int line, ObjLine *dst) {
     u32 dispcnt = reg32(e, REG_DISPCNT);
     if (line == 0) e->objMosaicLine = e->objMosaicCount = 0;

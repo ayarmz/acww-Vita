@@ -35,17 +35,24 @@ uint32_t g_vita_2d_skipped[2] = {0, 0};
 typedef struct {
     int valid;
     int screen;
-    int needLine0Sync;
     int hblankRegs, hblankPal, hblankBackdrop;
     u16 powCnt;
     u8 vramCnt[9];
     u32 bankGen[9];
     u8 regs[REG_SIZE];
     u8 pal[0x400];
+    u8 endPal[0x400];
     u8 oam[0x400];
     u16 lineBackdrop[SCREEN_H];
+    u8 lineRegs[SCREEN_H][REG_SIZE];
+    s32 lineRef[SCREEN_H][4];
 } Vita2dLast;
 static Vita2dLast sLast2d[2];
+static int sFastSkipValid;
+static int sLastSkipTop2d;
+static u16 sLastPowCnt;
+static u8 sLastVramCnt[9];
+static u32 sLastRegGenEnd[2];
 #else
 static u32 sScreen[2][SCREEN_W * SCREEN_H];
 #endif
@@ -104,6 +111,7 @@ void gpu2d_reset(void) {
     sScreenGen[0] = sScreenGen[1] = 1;
     sRegGen[0] = sRegGen[1] = 0;
     memset(sLast2d, 0, sizeof sLast2d);
+    sFastSkipValid = 0;
 #endif
     sFrame = 0;
 }
@@ -835,12 +843,16 @@ static inline void convert_line_6to8(u32 *dst, const u32 *src) {
 }
 
 extern uint32_t host_vram_bank_gen(int i);
+extern uint32_t gpu3d_read32(uint32_t addr);
+extern void gpu2d_obj_prepare(int eng_num, const u8 *oam);
+extern int gpu2d_render_obj_line_prepared(Engine *e, int line, ObjLine *dst);
 
 static u8  sLineRegs[2][SCREEN_H][REG_SIZE];
 static s32 sLineRef[2][SCREEN_H][4];
 static u8  sLinePalIdx[2][SCREEN_H];
 static u16 sLineBackdrop[2][SCREEN_H];
 static int sHBlankRegs[2];
+static int sHBlankObjRegs[2];
 static int sHBlankPal[2];
 static int sHBlankBackdrop[2];
 
@@ -853,6 +865,7 @@ static u16 sVita2dBankMask = 0;
 static int sVita2dSkipEng[2];
 static int sVita2dEndIdx = SCREEN_H * 2;
 static ObjLine sVita2dObjCache[2][SCREEN_H];
+static u8 sVita2dObjLineHas[2][SCREEN_H];
 static int sVita2dObjCacheValid[2];
 static int sVita2dObjDirty[2];
 
@@ -911,6 +924,7 @@ static void render_engine_span(int n, const Gpu2dFrameInput *in, int y0, int y1,
             w->refLine = y0;
         }
     }
+    int wObjZero = 0;
     for (int line = y0; line < y1; line++) {
         if (hbRegs) {
             memcpy(w->regs, sLineRegs[n][line], REG_SIZE);
@@ -927,14 +941,33 @@ static void render_engine_span(int n, const Gpu2dFrameInput *in, int y0, int y1,
             w->backdropOverride = sLineBackdrop[n][line];
         }
         window_vertical(w, line);
-        if (line == 0 && hbRegs) {
-            if (w->haveNextLine0) w->obj = w->objNextLine0;
-            else memset(&w->obj, 0, sizeof w->obj);
-        } else if (!sVita2dObjDirty[n]) {
-            w->obj = sVita2dObjCache[n][line];
+        if (!sVita2dObjDirty[n]) {
+            if (sVita2dObjLineHas[n][line]) {
+                w->obj = sVita2dObjCache[n][line];
+                wObjZero = 0;
+            } else {
+                if (line == 0) w->objMosaicLine = w->objMosaicCount = 0;
+                if (!wObjZero) {
+                    memset(w->obj.source, 0, sizeof w->obj.source);
+                    memset(w->obj.window, 0, sizeof w->obj.window);
+                    memset(w->obj.mosaic, 0, sizeof w->obj.mosaic);
+                    wObjZero = 1;
+                }
+            }
         } else {
-            gpu2d_render_obj_line(w, line, &w->obj);
-            sVita2dObjCache[n][line] = w->obj;
+            if (gpu2d_render_obj_line_prepared(w, line, &w->obj)) {
+                sVita2dObjCache[n][line] = w->obj;
+                sVita2dObjLineHas[n][line] = 1;
+                wObjZero = 0;
+            } else {
+                sVita2dObjLineHas[n][line] = 0;
+                if (!wObjZero) {
+                    memset(w->obj.source, 0, sizeof w->obj.source);
+                    memset(w->obj.window, 0, sizeof w->obj.window);
+                    memset(w->obj.mosaic, 0, sizeof w->obj.mosaic);
+                    wObjZero = 1;
+                }
+            }
         }
         render_line(w, in, line);
         convert_line_6to8(sScreen[sScreenBack[screen]][screen] + line * SCREEN_W, w->out + line * SCREEN_W);
@@ -985,16 +1018,10 @@ static void vita2d_finish_swap(void) {
             const u8 *r = sHBlankRegs[n] ? sLineRegs[n][line] : sVita2dSnap[n].regs;
             window_vertical_regs(e->winActive, r, line);
         }
-        if (sHBlankRegs[n]) {
-            if (sVita2dObjDirty[n] || !e->haveNextLine0) {
-                gpu2d_render_obj_line(&sVita2dSnap[n], 0, &e->objNextLine0);
-                e->haveNextLine0 = 1;
-            }
-        } else {
-            e->objNextLine0 = sVita2dObjCache[n][0];
-            e->haveNextLine0 = 1;
-        }
-        sVita2dObjCacheValid[n] = !sHBlankRegs[n];
+        if (sVita2dObjLineHas[n][0]) e->objNextLine0 = sVita2dObjCache[n][0];
+        else memset(&e->objNextLine0, 0, sizeof e->objNextLine0);
+        e->haveNextLine0 = 1;
+        sVita2dObjCacheValid[n] = !sHBlankObjRegs[n];
         int screen = (sVita2dPowCnt & 0x8000) ? n : 1 - n;
         if (n == 0) {
             sScreenHud[sScreenBack[screen]][screen][0] = sVita2dPendingHud[0];
@@ -1112,6 +1139,59 @@ void gpu2d_render_frame(const Gpu2dFrameInput *in) {
         }
         return;
     }
+#ifdef ACWW_VITAGL_RENDER
+    if (!in->gpu && !in->defer3d && !sDiagnostics && sVita2dNumW > 0 && sFastSkipValid) {
+        const int skipTop = g_vita_skip_top2d;
+        const int screenOf[2] = { (sPowCnt & 0x8000) ? 0 : 1, (sPowCnt & 0x8000) ? 1 : 0 };
+        const int forceSkip[2] = { 0, (screenOf[1] == 0 && skipTop) };
+        const int hblankOn = (in->hblank && host_hblank_active());
+        const int idle3d = ((reg32(&sEngine[0], REG_DISPCNT) & 0x108u) == 0x108u) && (gpu3d_read32(0x04000604u) == 0u);
+        if (skipTop == sLastSkipTop2d &&
+            sPowCnt == sLastPowCnt &&
+            memcmp(sVramCnt, sLastVramCnt, 9) == 0 &&
+            (!hblankOn || idle3d)) {
+            int allClean = 1;
+            for (int n = 0; n < 2; n++) {
+                if (forceSkip[n]) continue;
+                const Vita2dLast *L = &sLast2d[n];
+                if (!L->valid || L->screen != screenOf[n] || L->hblankPal ||
+                    (sEngine[n].regs[REG_DISPCNT + 1] & 0x60)) {
+                    allClean = 0;
+                    break;
+                }
+                if (sRegGen[n] != sLastRegGenEnd[n] &&
+                    !(L->hblankRegs && memcmp(sEngine[n].regs, L->regs, REG_SIZE) == 0)) {
+                    allClean = 0;
+                    break;
+                }
+                u16 bmask = sEngineBankMask[n];
+                if (n == 0 && ((reg32(&sEngine[0], REG_DISPCNT) >> 16) & 3) == 2) {
+                    bmask |= (u16)(1u << ((reg32(&sEngine[0], REG_DISPCNT) >> 18) & 3));
+                }
+                for (int i = 0; i < 9; i++) {
+                    if ((bmask & (1u << i)) && host_vram_bank_gen(i) != L->bankGen[i]) {
+                        allClean = 0;
+                        break;
+                    }
+                }
+                if (!allClean) break;
+                const u8 *curPal = in->palette + 0x400 * n;
+                if (memcmp(L->oam, in->oam + 0x400 * n, 0x400) != 0 ||
+                    (memcmp(L->pal, curPal, 0x400) != 0 &&
+                     !(L->hblankBackdrop && memcmp(L->endPal, curPal, 0x400) == 0))) {
+                    allClean = 0;
+                    break;
+                }
+            }
+            if (allClean) {
+                g_vita_2d_skipped[0]++;
+                g_vita_2d_skipped[1]++;
+                sFrame++;
+                return;
+            }
+        }
+    }
+#endif
 #endif
     sEngine[0].out = sOut[0]; sEngine[0].defer = sDefer[0];
     sEngine[1].out = sOut[1]; sEngine[1].defer = sDefer[1];
@@ -1164,6 +1244,7 @@ void gpu2d_render_frame(const Gpu2dFrameInput *in) {
             }
         }
         sHBlankRegs[0] = sHBlankRegs[1] = 0;
+        sHBlankObjRegs[0] = sHBlankObjRegs[1] = 0;
         sHBlankPal[0] = sHBlankPal[1] = 0;
         sHBlankBackdrop[0] = sHBlankBackdrop[1] = 0;
         int hadHBlank = 0;
@@ -1214,6 +1295,11 @@ void gpu2d_render_frame(const Gpu2dFrameInput *in) {
                         sHBlankRegs[n] = 1;
                     }
                     if (sHBlankRegs[n]) {
+                        if (!sHBlankObjRegs[n] &&
+                            (memcmp(e->regs, initRegs[n], 4) != 0 ||
+                             memcmp(e->regs + REG_MOSAIC, initRegs[n] + REG_MOSAIC, 2) != 0)) {
+                            sHBlankObjRegs[n] = 1;
+                        }
                         for (int i = 0; i < 2; i++) {
                             u32 r = REG_BG2PA + 0x10 * (u32)i;
                             e->refX[i] = e->refWritten[i] & 1 ? ref28(e, 0x28 + 0x10 * (u32)i)
@@ -1266,9 +1352,10 @@ void gpu2d_render_frame(const Gpu2dFrameInput *in) {
             }
             int clean = L->valid &&
                         L->screen == screenOf[n] &&
-                        !L->needLine0Sync &&
                         L->powCnt == sPowCnt &&
-                        !sHBlankRegs[n] && !L->hblankRegs &&
+                        sHBlankRegs[n] == L->hblankRegs &&
+                        (!sHBlankRegs[n] || (memcmp(L->lineRegs, sLineRegs[n], sizeof L->lineRegs) == 0 &&
+                                             memcmp(L->lineRef, sLineRef[n], sizeof L->lineRef) == 0)) &&
                         !sHBlankPal[n] && !L->hblankPal &&
                         sHBlankBackdrop[n] == L->hblankBackdrop &&
                         (!sHBlankBackdrop[n] || memcmp(L->lineBackdrop, sLineBackdrop[n], sizeof L->lineBackdrop) == 0) &&
@@ -1295,14 +1382,13 @@ void gpu2d_render_frame(const Gpu2dFrameInput *in) {
                     }
                 }
             }
-            int objChanged = !L->valid || sHBlankRegs[n] || objDirty ||
+            int objChanged = !L->valid || sHBlankObjRegs[n] || objDirty ||
                              memcmp(L->oam, in->oam + 0x400 * n, 0x400) != 0 ||
                              memcmp(L->vramCnt, sVramCnt, 9) != 0 ||
                              memcmp(L->regs, baseRegs, 4) != 0 ||
                              memcmp(L->regs + REG_MOSAIC, baseRegs + REG_MOSAIC, 2) != 0;
             L->valid = 1;
             L->screen = screenOf[n];
-            L->needLine0Sync = sHBlankRegs[n] && objChanged;
             L->hblankRegs = sHBlankRegs[n];
             L->hblankPal = sHBlankPal[n];
             L->hblankBackdrop = sHBlankBackdrop[n];
@@ -1311,8 +1397,13 @@ void gpu2d_render_frame(const Gpu2dFrameInput *in) {
             for (int i = 0; i < 9; i++) L->bankGen[i] = host_vram_bank_gen(i);
             memcpy(L->regs, baseRegs, REG_SIZE);
             memcpy(L->pal, basePal, 0x400);
+            memcpy(L->endPal, in->palette + 0x400 * n, 0x400);
             memcpy(L->oam, in->oam + 0x400 * n, 0x400);
             if (sHBlankBackdrop[n]) memcpy(L->lineBackdrop, sLineBackdrop[n], sizeof L->lineBackdrop);
+            if (sHBlankRegs[n]) {
+                memcpy(L->lineRegs, sLineRegs[n], sizeof L->lineRegs);
+                memcpy(L->lineRef, sLineRef[n], sizeof L->lineRef);
+            }
             sVita2dObjDirty[n] = objChanged || !sVita2dObjCacheValid[n];
 #else
             sVita2dObjDirty[n] = 1;
@@ -1321,6 +1412,14 @@ void gpu2d_render_frame(const Gpu2dFrameInput *in) {
             g_vita_2d_rendered[n]++;
         }
 
+#ifdef ACWW_VITAGL_RENDER
+        sFastSkipValid = 1;
+        sLastSkipTop2d = skipTop;
+        sLastPowCnt = sPowCnt;
+        memcpy(sLastVramCnt, sVramCnt, 9);
+        sLastRegGenEnd[0] = sRegGen[0];
+        sLastRegGenEnd[1] = sRegGen[1];
+#endif
         if (sVita2dSkipEng[0] && sVita2dSkipEng[1]) {
             sFrame++;
             return;
@@ -1330,6 +1429,11 @@ void gpu2d_render_frame(const Gpu2dFrameInput *in) {
         // into sScreen[sScreenBack] so Core 0 immediately runs gpu3d_run_frame + gpu3d_vitagl_draw in parallel!
         memcpy(sVita2dPltt, hadHBlank ? sPalettes[0] : in->palette, 0x800);
         memcpy(sVita2dOam, in->oam, 0x800);
+        for (int n = 0; n < 2; n++) {
+            if (!sVita2dSkipEng[n] && sVita2dObjDirty[n]) {
+                gpu2d_obj_prepare(n, sVita2dOam + 0x400 * n);
+            }
+        }
         if (!sVita2dSkipEng[0]) {
             vita_port_get_hw_hud_rects(&sVita2dPendingHud[0], &sVita2dPendingHud[1]);
         }

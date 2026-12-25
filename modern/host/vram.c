@@ -108,6 +108,11 @@ static int granule(u32 a) {
 static u32 sBankGen[9] = {1, 1, 1, 1, 1, 1, 1, 1, 1};
 static u32 sTexVramGen = 1;
 #ifdef __vita__
+static u32 sVramTouchGen = 1;
+static u32 sVramFlushedGen = 0;
+static u16 sVramDeferredMask = 0;
+#endif
+#ifdef __vita__
 #include <arm_neon.h>
 static u32 vram_granule_diff(const u8 *a, const u8 *b) {
     for (u32 off = 0; off < GRANULE; off += 64) {
@@ -126,6 +131,12 @@ static inline u32 vram_granule_diff(const u8 *a, const u8 *b) { return memcmp(a,
 #endif
 u32 host_vram_bank_gen(int i) { return (i >= 0 && i < 9) ? sBankGen[i] : 0; }
 void host_vram_flush_masked(u16 skip_bank_mask) {
+#ifdef __vita__
+    u32 touch = sVramTouchGen;
+    if (touch == sVramFlushedGen && (sVramDeferredMask & ~skip_bank_mask) == 0) {
+        return;
+    }
+#endif
     for (int g = 0; g < NGRAN; g++) {
         if (sGran[g].bank >= 0) {
             if (skip_bank_mask & (1u << sGran[g].bank)) continue;
@@ -138,6 +149,10 @@ void host_vram_flush_masked(u16 skip_bank_mask) {
             }
         }
     }
+#ifdef __vita__
+    sVramDeferredMask = (touch != sVramFlushedGen) ? skip_bank_mask : (u16)(sVramDeferredMask & skip_bank_mask);
+    sVramFlushedGen = touch;
+#endif
 }
 void host_vram_flush(void) {
     host_vram_flush_masked(0);
@@ -191,6 +206,9 @@ static void remap(void) {
 u32 host_vram_tex_gen(void) { return sTexVramGen; }
 
 void *host_vram_lcdc_direct(unsigned int addr, unsigned int len) {
+#ifdef __vita__
+    sVramTouchGen++;
+#endif
     if (addr >= 0x06800000u && addr < 0x06800000u + BANK_TOTAL) {
         u32 off = addr - 0x06800000u;
         u32 end = off + len;
@@ -224,6 +242,9 @@ void host_vram_control(u32 addr, u8 value) {
     int i = addr == 0x04000248 ? 7 : addr == 0x04000249 ? 8 : (int)(addr - 0x04000240);
     if (i < 0 || i > 8 || addr == 0x04000247) return;
     if (sCnt[i] == value) return;
+#ifdef __vita__
+    sVramTouchGen++;
+#endif
     sCnt[i] = value;
     sBankGen[i]++;
     if (i < 7) sTexVramGen++;
@@ -234,6 +255,9 @@ void host_vram_control(u32 addr, u8 value) {
 // reported once and gets a scratch area, as the anonymous pages there did before
 static u8 sScratch[0x80000];
 void *HostVram_CpuPtr(unsigned int a) {
+#ifdef __vita__
+    sVramTouchGen++;
+#endif
     for (unsigned w = 0; w < NWIN; w++)
         if (a >= kWindows[w].base && a - kWindows[w].base < kWindows[w].size) return sWinMem[w] + (a - kWindows[w].base);
     static int reported;
