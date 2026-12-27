@@ -12,6 +12,7 @@ This is **not an emulator**. The decompiled game code is compiled natively for t
 
 - **Native ARMv7-A / NEON execution** with 16:9 widescreen 3D rendering (`960×544`) via **vitaGL** (optional 2× / 4× MSAA).
 - **60 FPS interpolation** over the original 20 FPS game logic.
+- **Native single screen and sky (old ds top screen) visible on top of the world with right stick ans d-pad controls like newer entries
 - **Sharp-bilinear 2D compositing** with dynamic single-screen, PiP, and side-by-side layout modes, plus anchored title/HUD elements.
 - **Multi-language support** (English, French, German, Italian, Spanish) via a PAL (`ADMP`) ROM
 - **Auto-detected first-run language** for both the in-game firmware language and the Vita options menu (from your PS Vita system language).
