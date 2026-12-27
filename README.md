@@ -125,7 +125,7 @@ The output package is written to `/work/vita-build/acww_vita.vpk`.
 - **[migueliranzo/acww-plus](https://github.com/migueliranzo/acww-plus)** (MIT) — QoL feature design & research
 - **[vitaGL](https://github.com/Rinnegatamante/vitaGL)** (LGPL-3.0) — Hardware OpenGL/GXM renderer
 - **[VitaSDK](https://vitasdk.org/)**, **vitashark**, **SceShaccCgExt**, **taiHEN**, **math-neon**
-- **Howard Hinnant** — Civil calendar conversion algorithms (`plat_vita.c`)
+
 
 ## License
 
