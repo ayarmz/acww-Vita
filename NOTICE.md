@@ -22,7 +22,7 @@ The original code, build configuration, documentation, and modifications created
 - **[vitaGL](https://github.com/Rinnegatamante/vitaGL)** (Rinnegatamante & contributors, LGPL-3.0 License) — Hardware OpenGL/GXM graphics backend for PS Vita.
 - **[VitaSDK](https://vitasdk.org/)** — Open-source PS Vita toolchain and system headers/stubs.
 - **vitashark**, **SceShaccCgExt**, **taiHEN**, and **math-neon** — Shader compilation, runtime utilities, and NEON math support linked via `vitaGL`/VitaSDK.
-- **Howard Hinnant** — Proleptic Gregorian calendar conversion algorithms (`days_from_civil` / `civil_from_days`) in `modern/host/plat_vita.c` (Public Domain / MIT).
+
 
 ## Upstream MIT License Notices
 
