@@ -519,6 +519,7 @@ static GLuint tex_get(uint32_t texparam, uint32_t texpal, GLuint bound_tex) {
 typedef struct {
     GLuint prog;
     GLint u_mode;
+    GLint u_wrap;
     GLint u_aref;
     GLint u_split;
     GLint u_fog_mode;
@@ -529,6 +530,7 @@ typedef struct {
 typedef struct {
     GLuint prog;
     GLint u_mode;
+    GLint u_wrap;
     GLint u_aref;
     GLint u_split;
     GLint u_fog_mode;
@@ -669,6 +671,7 @@ static const char g_3d_fs[] =
     "    float  vFog : TEXCOORD1,\n"
     "    uniform sampler2D uTex,\n"
     "    uniform float uMode,\n"
+    "    uniform float4 uWrap,\n"
     "    uniform float uAref,\n"
     "    uniform float uSplit,\n"
     "    uniform float uFogMode,\n"
@@ -676,11 +679,15 @@ static const char g_3d_fs[] =
     "    uniform float4 uClearCol) : COLOR\n"
     "{\n"
     "    float4 r = vCol;\n"
-    "    if (uMode > 1.5) {\n"
-    "        float4 t = tex2D(uTex, vUv);\n"
-    "        r = float4(lerp(vCol.rgb, t.rgb, t.a), vCol.a);\n"
-    "    } else if (uMode > 0.5) {\n"
-    "        r = vCol * tex2D(uTex, vUv);\n"
+    "    if (uMode > 0.5) {\n"
+    "        float2 uv = vUv;\n"
+    "        if (uWrap.x > 0.5) uv.x = 1.0 - abs(frac(uv.x * 0.5) * 2.0 - 1.0);\n"
+    "        else if (uWrap.z > 0.5) uv.x = frac(uv.x);\n"
+    "        if (uWrap.y > 0.5) uv.y = 1.0 - abs(frac(uv.y * 0.5) * 2.0 - 1.0);\n"
+    "        else if (uWrap.w > 0.5) uv.y = frac(uv.y);\n"
+    "        float4 t = tex2D(uTex, uv + 0.00075);\n"
+    "        if (uMode > 1.5) r = float4(lerp(vCol.rgb, t.rgb, t.a), vCol.a);\n"
+    "        else r = vCol * t;\n"
     "    }\n"
     "    if (r.a <= uAref) discard;\n"
     "    if (uSplit > 1.5) {\n"
@@ -705,16 +712,21 @@ static const char g_3d_fs_opaque[] =
     "    float  vFog : TEXCOORD1,\n"
     "    uniform sampler2D uTex,\n"
     "    uniform float uMode,\n"
+    "    uniform float4 uWrap,\n"
     "    uniform float uFogMode,\n"
     "    uniform float4 uFogCol,\n"
     "    uniform float4 uClearCol) : COLOR\n"
     "{\n"
     "    float4 r = vCol;\n"
-    "    if (uMode > 1.5) {\n"
-    "        float4 t = tex2D(uTex, vUv);\n"
-    "        r = float4(lerp(vCol.rgb, t.rgb, t.a), vCol.a);\n"
-    "    } else if (uMode > 0.5) {\n"
-    "        r = vCol * tex2D(uTex, vUv);\n"
+    "    if (uMode > 0.5) {\n"
+    "        float2 uv = vUv;\n"
+    "        if (uWrap.x > 0.5) uv.x = 1.0 - abs(frac(uv.x * 0.5) * 2.0 - 1.0);\n"
+    "        else if (uWrap.z > 0.5) uv.x = frac(uv.x);\n"
+    "        if (uWrap.y > 0.5) uv.y = 1.0 - abs(frac(uv.y * 0.5) * 2.0 - 1.0);\n"
+    "        else if (uWrap.w > 0.5) uv.y = frac(uv.y);\n"
+    "        float4 t = tex2D(uTex, uv + 0.00075);\n"
+    "        if (uMode > 1.5) r = float4(lerp(vCol.rgb, t.rgb, t.a), vCol.a);\n"
+    "        else r = vCol * t;\n"
     "    }\n"
     "    if (uFogMode > 1.5) {\n"
     "        r.rgb = lerp(r.rgb, uClearCol.rgb, vFog * (1.0 - uFogCol.a));\n"
@@ -754,6 +766,7 @@ static int compile_3d_shader(Shader3D *out, const char *fs_src, const char *tag)
 
     out->prog = prog;
     out->u_mode = glGetUniformLocation(prog, "uMode");
+    out->u_wrap = glGetUniformLocation(prog, "uWrap");
     out->u_aref = glGetUniformLocation(prog, "uAref");
     out->u_split = glGetUniformLocation(prog, "uSplit");
     out->u_fog_mode = glGetUniformLocation(prog, "uFogMode");
@@ -796,6 +809,7 @@ static int compile_3d_gpu_shader(Shader3DGpu *out, const char *fs_src, const cha
 
     out->prog = prog;
     out->u_mode = glGetUniformLocation(prog, "uMode");
+    out->u_wrap = glGetUniformLocation(prog, "uWrap");
     out->u_aref = glGetUniformLocation(prog, "uAref");
     out->u_split = glGetUniformLocation(prog, "uSplit");
     out->u_fog_mode = glGetUniformLocation(prog, "uFogMode");
@@ -1081,6 +1095,17 @@ static void pair_segs(G3Seg *cur, int ncur, const G3Seg *prev, int nprev) {
 }
 #endif
 
+static inline void tex_set_wrap_uniform(GLint u_wrap, uint8_t wrap) {
+    if (u_wrap < 0) return;
+    const float wv[4] = {
+        ((wrap & 5u) == 5u) ? 1.0f : 0.0f,
+        ((wrap & 10u) == 10u) ? 1.0f : 0.0f,
+        ((wrap & 5u) == 1u) ? 1.0f : 0.0f,
+        ((wrap & 10u) == 2u) ? 1.0f : 0.0f
+    };
+    glUniform4fv(u_wrap, 1, wv);
+}
+
 static void draw_cpu_batches(int b0, int b1, int split_phase, int use_opaque_fs, int blend_enable, float alpha_ref, float fog_mode, const float fog_col[4], const float clear_col[4]) {
     if (b0 >= b1 || s_cache_nverts <= 0 || !s_cache_vbo) return;
     if (split_phase == 1) {
@@ -1151,8 +1176,11 @@ static void draw_cpu_batches(int b0, int b1, int split_phase, int use_opaque_fs,
                 glBindTexture(GL_TEXTURE_2D, bat->tex);
                 cur_tex = bat->tex;
             }
-            tex_apply_wrap_cached(bat->tex, bat->wrap);
-            cur_wrap = (int)bat->wrap;
+            tex_apply_wrap_cached(bat->tex, 0u);
+            if ((int)bat->wrap != cur_wrap) {
+                tex_set_wrap_uniform(sh->u_wrap, bat->wrap);
+                cur_wrap = (int)bat->wrap;
+            }
         }
         const GLenum df = bat->depth_equal ? GL_LEQUAL : GL_LESS;
         if (df != cur_depth_func) {
@@ -1349,8 +1377,11 @@ static void draw_gpu_pass(const G3RenderState *rs, int want_trans, int split_pha
                 glBindTexture(GL_TEXTURE_2D, tex);
                 cur_tex = tex;
             }
-            tex_apply_wrap_cached(tex, wrap);
-            cur_wrap = (int)wrap;
+            tex_apply_wrap_cached(tex, 0u);
+            if ((int)wrap != cur_wrap) {
+                tex_set_wrap_uniform(sh->u_wrap, wrap);
+                cur_wrap = (int)wrap;
+            }
         }
         if (cull != cur_cull) {
             cur_cull = cull;
