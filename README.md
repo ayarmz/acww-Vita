@@ -4,7 +4,7 @@ A native **PlayStation Vita** port of *Animal Crossing: Wild World* (Nintendo DS
 
 This is **not an emulator**. The decompiled game code is compiled natively for the PS Vita's ARM Cortex-A9 CPU and renders 3D scenes directly on the Vita GPU via `vitaGL`.
 
-> **Note:** This port is largely **vibecoded** (built with heavy AI assistance). It is playable and actively improving, though rough edges or quirks may remain — bug reports and contributions via [GitHub Issues](https://github.com/ayarmz/acww-Vita/issues) are very welcome.
+> **Note:** This port is largely **vibecoded** (built with heavy AI assistance). It is playable and actively improving, though quirks may remain — bug reports and contributions via [GitHub Issues](https://github.com/ayarmz/acww-Vita/issues) are very welcome.
 
 > **Disclaimer:** No ROM, firmware, or extracted game files are included in this repository or in the VPK release. You must provide your own legally dumped copy of *Animal Crossing: Wild World*. *Animal Crossing* and *Nintendo DS* are trademarks of Nintendo.
 
@@ -13,13 +13,13 @@ This is **not an emulator**. The decompiled game code is compiled natively for t
 - **Native ARMv7-A / NEON execution** with 16:9 widescreen 3D rendering (`960×544`) via **vitaGL** (optional 2× / 4× MSAA).
 - **60 FPS interpolation** over the original 20 FPS game logic.
 - **Sharp-bilinear 2D compositing** with dynamic single-screen, PiP, and side-by-side layout modes, plus anchored title/HUD elements.
-- **Multi-language support** (English, French, German, Italian, Spanish) via a PAL (`ADMP`) ROM or dual-ROM mode (US `ADME` + `lang.nds`).
+- **Multi-language support** (English, French, German, Italian, Spanish) via a PAL (`ADMP`) ROM
 - **Auto-detected first-run language** for both the in-game firmware language and the Vita options menu (from your PS Vita system language).
 - **New Leaf–style Vita controls** (default) and **Classic DS** mapping, right-stick camera control, and front touchscreen support.
-- **Dedicated Vita Options Menu** (`SELECT` or `L + R + START`) with Standard, QoL, Look Changer, and Time & Date tabs.
+- **Dedicated Vita Options Menu** (`SELECT` ) with Standard, QoL, Look Changer, and Time & Date tabs.
 - **Optional Quality-of-Life features** (toggleable in the Vita Options Menu; inspired by `acww-plus` / `acww-port`): tool tree-shaking, Nookington's solo unlock, Blathers bulk donations, museum donation badge/hints, slingshot sky view, monkey villagers, Bell bag stacking, transparent pattern ground alpha, bedroom telephone face/tan changer, Design Editor zoom/controls, optional Skip Mr. Resetti, and **3D Outdoor Furniture *(experimental, off by default)***.
 - **Safe asynchronous saving** with automatic rolling backups (`bak1`–`bak3`).
-- **Clean release defaults**: debug/perf logging (`boot.log` / `perf.log`) is disabled by default to avoid SD card wear.
+- **Clean release defaults**:  `perf.log`) is disabled by default to avoid SD card wear.
 
 ## Requirements
 
@@ -38,12 +38,8 @@ This is **not an emulator**. The decompiled game code is compiled natively for t
    - **USA (Rev 1)** — Game Code `ADME`
    - **EUR / PAL** — Game Code `ADMP` (includes EN / FR / DE / IT / ES)
    *(A silent fallback to `ux0:data/acww/rom.nds` is kept if `acww.nds` is not present.)*
-3. *(Optional Dual-ROM Language Mode)* If you run a **USA (`ADME`)** ROM as `acww.nds`, you can additionally place a **PAL (`ADMP`)** ROM at:
-   ```text
-   ux0:data/acww/lang.nds
-   ```
-   to unlock multi-language text/assets while keeping the US base ROM.
-4. Launch the bubble from LiveArea. If no valid ROM is found, a dialog prompts you for `ux0:data/acww/acww.nds`.
+
+3. Launch the bubble from LiveArea. If no valid ROM is found, a dialog prompts you for `ux0:data/acww/acww.nds`.
 
 Configuration is stored in `ux0:data/acww/config.ini`.
 
