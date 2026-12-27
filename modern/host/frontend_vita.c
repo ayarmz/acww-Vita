@@ -600,6 +600,7 @@ typedef struct {
     uint32_t bldcnt_b;
     uint32_t bldy_b;
     uint8_t scene_id;
+    uint8_t camera_mode;
     int iris_progress;
     VitaHudRect hud_clock;
     VitaHudRect hud_wallet;
@@ -816,24 +817,31 @@ static int vita_render_thread(SceSize args, void *argp) {
         const uint32_t c2 = job.main_px[191 * 256];
         const uint32_t c3 = job.main_px[191 * 256 + 255];
         const int full_2d_cover = !job.has_3d || (((c0 & c1 & c2 & c3) >> 24) == 0xffu);
+        const int is_title_or_demo = (job.scene_id >= 0x2au) ||
+                                     (job.camera_mode == 7u || job.camera_mode == 8u || job.camera_mode == 9u);
         const int use_hud_anchor = !lay->side_by_side && !lay->inv_overlay && job.has_3d &&
                                    !full_2d_cover && job.main_screen == 1 &&
                                    job.iris_progress < 0 &&
                                    !((eff_mode == 1u || eff_mode == 2u) && eff_f > 0u) &&
-                                   job.scene_id != 0x2c && job.scene_id != 0x2d && job.scene_id != 0x3f;
+                                   !is_title_or_demo;
+        typedef struct {
+            uint32_t key;
+            uint8_t valid;
+            uint8_t use_holes;
+            uint8_t has_px;
+            uint16_t h0[4];
+            uint16_t h1[4];
+            int16_t x0, y0, x1, y1;
+        } Main2dBboxCache;
+        static Main2dBboxCache s_main_bbox = { 0 };
         const uint32_t main_key = (job.main_gen << 1) | (uint32_t)(job.main_screen & 1);
-        int main_upload = 0;
-        if (!g_top_tex[g_top_tex_idx] || main_key != g_top_last_key) {
-            if (g_top_tex[g_top_tex_idx]) g_top_tex_idx = (g_top_tex_idx + 1) % VGL_TEX_RING;
-            g_top_last_key = main_key;
-            main_upload = 1;
-        }
+        int main_upload = (!g_top_tex[g_top_tex_idx] || main_key != g_top_last_key);
         VitaHudRect u_rect[2] = { { 0, 0, 0, 0, 0 }, { 0, 0, 0, 0, 0 } };
         if (use_hud_anchor) {
             const VitaHudRect src_rect[2] = { job.hud_clock, job.hud_wallet };
             for (int hi = 0; hi < 2; hi++) {
                 const VitaHudRect *hr = &src_rect[hi];
-                if (!hr->active || hr->x1 <= hr->x0 || hr->y1 <= hr->y0) continue;
+                if (!hr->active || hr->x1 <= hr->x0 || hr->y1 <= hr->y0 || (hr->x1 - hr->x0) > 160) continue;
                 int minX = (int)hr->x0 - 2;
                 int minY = (int)hr->y0 - 2;
                 int maxX = (int)hr->x1 + 2;
@@ -850,37 +858,158 @@ static int vita_render_thread(SceSize args, void *argp) {
                     u_rect[hi].y1 = (uint16_t)maxY;
                 }
             }
-            const float h0[4] = {
-                u_rect[0].active ? (float)u_rect[0].x0 : 0.0f,
-                u_rect[0].active ? (float)u_rect[0].y0 : 0.0f,
-                u_rect[0].active ? (float)u_rect[0].x1 : -1.0f,
-                u_rect[0].active ? (float)u_rect[0].y1 : -1.0f
-            };
-            const float h1[4] = {
-                u_rect[1].active ? (float)u_rect[1].x0 : 0.0f,
-                u_rect[1].active ? (float)u_rect[1].y0 : 0.0f,
-                u_rect[1].active ? (float)u_rect[1].x1 : -1.0f,
-                u_rect[1].active ? (float)u_rect[1].y1 : -1.0f
-            };
-            vgl_blit_sub(&g_top_tex[g_top_tex_idx], job.main_px, main_upload,
-                         lay->main_r.x, lay->main_r.y, lay->main_r.w, lay->main_r.h,
-                         0.0f, 0.0f, 1.0f, 1.0f, 1, 1, 1.0f, h0, h1);
-            const float sx = lay->main_r.w / 256.0f;
-            const float sy = lay->main_r.h / 192.0f;
-            for (int hi = 0; hi < 2; hi++) {
-                const VitaHudRect *r = &u_rect[hi];
-                if (!r->active || r->x1 <= r->x0 || r->y1 <= r->y0) continue;
-                const float anchor_dx = ((int)r->x0 + (int)r->x1 < 256) ? -108.0f : 108.0f;
-                vgl_blit_sub(&g_top_tex[g_top_tex_idx], job.main_px, 0,
-                             lay->main_r.x + anchor_dx + (float)r->x0 * sx,
-                             lay->main_r.y + (float)r->y0 * sy,
-                             (float)(r->x1 - r->x0) * sx,
-                             (float)(r->y1 - r->y0) * sy,
-                             (float)r->x0 / 256.0f, (float)r->y0 / 192.0f,
-                             (float)r->x1 / 256.0f, (float)r->y1 / 192.0f,
+            const uint16_t hb0[4] = { u_rect[0].active ? u_rect[0].x0 : 0, u_rect[0].active ? u_rect[0].y0 : 0,
+                                      u_rect[0].active ? u_rect[0].x1 : 0, u_rect[0].active ? u_rect[0].y1 : 0 };
+            const uint16_t hb1[4] = { u_rect[1].active ? u_rect[1].x0 : 0, u_rect[1].active ? u_rect[1].y0 : 0,
+                                      u_rect[1].active ? u_rect[1].x1 : 0, u_rect[1].active ? u_rect[1].y1 : 0 };
+            if (!s_main_bbox.valid || s_main_bbox.key != main_key || s_main_bbox.use_holes != 1 ||
+                memcmp(s_main_bbox.h0, hb0, sizeof(hb0)) != 0 || memcmp(s_main_bbox.h1, hb1, sizeof(hb1)) != 0) {
+                int bx0 = 256, by0 = 192, bx1 = -1, by1 = -1;
+                for (int y = 0; y < 192; y++) {
+                    const uint32_t *row = job.main_px + y * 256;
+                    uint32_t row_or = 0;
+                    for (int x = 0; x < 256; x += 4) {
+                        row_or |= (row[x] | row[x + 1] | row[x + 2] | row[x + 3]);
+                    }
+                    if ((row_or & 0xff000000u) == 0u) continue;
+                    const int in_h0y = (u_rect[0].active && y >= (int)u_rect[0].y0 && y < (int)u_rect[0].y1);
+                    const int in_h1y = (u_rect[1].active && y >= (int)u_rect[1].y0 && y < (int)u_rect[1].y1);
+                    for (int x = 0; x < 256; x++) {
+                        if ((row[x] & 0xff000000u) == 0u) continue;
+                        if (in_h0y && x >= (int)u_rect[0].x0 && x < (int)u_rect[0].x1) continue;
+                        if (in_h1y && x >= (int)u_rect[1].x0 && x < (int)u_rect[1].x1) continue;
+                        if (x < bx0) bx0 = x;
+                        if (x + 1 > bx1) bx1 = x + 1;
+                        if (y < by0) by0 = y;
+                        if (y + 1 > by1) by1 = y + 1;
+                    }
+                }
+                s_main_bbox.key = main_key;
+                s_main_bbox.valid = 1;
+                s_main_bbox.use_holes = 1;
+                memcpy(s_main_bbox.h0, hb0, sizeof(hb0));
+                memcpy(s_main_bbox.h1, hb1, sizeof(hb1));
+                if (bx1 > bx0 && by1 > by0) {
+                    if (bx0 > 0) bx0--;
+                    if (by0 > 0) by0--;
+                    if (bx1 < 256) bx1++;
+                    if (by1 < 192) by1++;
+                    s_main_bbox.has_px = 1;
+                    s_main_bbox.x0 = (int16_t)bx0;
+                    s_main_bbox.y0 = (int16_t)by0;
+                    s_main_bbox.x1 = (int16_t)bx1;
+                    s_main_bbox.y1 = (int16_t)by1;
+                } else {
+                    s_main_bbox.has_px = 0;
+                }
+            }
+            const int has_any_draw = s_main_bbox.has_px || u_rect[0].active || u_rect[1].active;
+            int pending_upload = 0;
+            if (has_any_draw) {
+                if (main_upload) {
+                    if (g_top_tex[g_top_tex_idx]) g_top_tex_idx = (g_top_tex_idx + 1) % VGL_TEX_RING;
+                    g_top_last_key = main_key;
+                    pending_upload = 1;
+                }
+                const float h0[4] = {
+                    u_rect[0].active ? (float)u_rect[0].x0 : 0.0f,
+                    u_rect[0].active ? (float)u_rect[0].y0 : 0.0f,
+                    u_rect[0].active ? (float)u_rect[0].x1 : -1.0f,
+                    u_rect[0].active ? (float)u_rect[0].y1 : -1.0f
+                };
+                const float h1[4] = {
+                    u_rect[1].active ? (float)u_rect[1].x0 : 0.0f,
+                    u_rect[1].active ? (float)u_rect[1].y0 : 0.0f,
+                    u_rect[1].active ? (float)u_rect[1].x1 : -1.0f,
+                    u_rect[1].active ? (float)u_rect[1].y1 : -1.0f
+                };
+                const float sx = lay->main_r.w / 256.0f;
+                const float sy = lay->main_r.h / 192.0f;
+                if (s_main_bbox.has_px) {
+                    vgl_blit_sub(&g_top_tex[g_top_tex_idx], job.main_px, pending_upload,
+                                 lay->main_r.x + (float)s_main_bbox.x0 * sx,
+                                 lay->main_r.y + (float)s_main_bbox.y0 * sy,
+                                 (float)(s_main_bbox.x1 - s_main_bbox.x0) * sx,
+                                 (float)(s_main_bbox.y1 - s_main_bbox.y0) * sy,
+                                 (float)s_main_bbox.x0 / 256.0f, (float)s_main_bbox.y0 / 192.0f,
+                                 (float)s_main_bbox.x1 / 256.0f, (float)s_main_bbox.y1 / 192.0f,
+                                 1, 1, 1.0f, h0, h1);
+                    pending_upload = 0;
+                }
+                for (int hi = 0; hi < 2; hi++) {
+                    const VitaHudRect *r = &u_rect[hi];
+                    if (!r->active || r->x1 <= r->x0 || r->y1 <= r->y0) continue;
+                    const float anchor_dx = ((int)r->x0 + (int)r->x1 < 256) ? -108.0f : 108.0f;
+                    vgl_blit_sub(&g_top_tex[g_top_tex_idx], job.main_px, pending_upload,
+                                 lay->main_r.x + anchor_dx + (float)r->x0 * sx,
+                                 lay->main_r.y + (float)r->y0 * sy,
+                                 (float)(r->x1 - r->x0) * sx,
+                                 (float)(r->y1 - r->y0) * sy,
+                                 (float)r->x0 / 256.0f, (float)r->y0 / 192.0f,
+                                 (float)r->x1 / 256.0f, (float)r->y1 / 192.0f,
+                                 1, 1, 1.0f, NULL, NULL);
+                    pending_upload = 0;
+                }
+            }
+        } else if (job.has_3d && !full_2d_cover && !is_title_or_demo) {
+            if (!s_main_bbox.valid || s_main_bbox.key != main_key || s_main_bbox.use_holes != 0) {
+                int bx0 = 256, by0 = 192, bx1 = -1, by1 = -1;
+                for (int y = 0; y < 192; y++) {
+                    const uint32_t *row = job.main_px + y * 256;
+                    uint32_t row_or = 0;
+                    for (int x = 0; x < 256; x += 4) {
+                        row_or |= (row[x] | row[x + 1] | row[x + 2] | row[x + 3]);
+                    }
+                    if ((row_or & 0xff000000u) == 0u) continue;
+                    for (int x = 0; x < 256; x++) {
+                        if ((row[x] & 0xff000000u) == 0u) continue;
+                        if (x < bx0) bx0 = x;
+                        if (x + 1 > bx1) bx1 = x + 1;
+                        if (y < by0) by0 = y;
+                        if (y + 1 > by1) by1 = y + 1;
+                    }
+                }
+                s_main_bbox.key = main_key;
+                s_main_bbox.valid = 1;
+                s_main_bbox.use_holes = 0;
+                memset(s_main_bbox.h0, 0, sizeof(s_main_bbox.h0));
+                memset(s_main_bbox.h1, 0, sizeof(s_main_bbox.h1));
+                if (bx1 > bx0 && by1 > by0) {
+                    if (bx0 > 0) bx0--;
+                    if (by0 > 0) by0--;
+                    if (bx1 < 256) bx1++;
+                    if (by1 < 192) by1++;
+                    s_main_bbox.has_px = 1;
+                    s_main_bbox.x0 = (int16_t)bx0;
+                    s_main_bbox.y0 = (int16_t)by0;
+                    s_main_bbox.x1 = (int16_t)bx1;
+                    s_main_bbox.y1 = (int16_t)by1;
+                } else {
+                    s_main_bbox.has_px = 0;
+                }
+            }
+            if (s_main_bbox.has_px) {
+                if (main_upload) {
+                    if (g_top_tex[g_top_tex_idx]) g_top_tex_idx = (g_top_tex_idx + 1) % VGL_TEX_RING;
+                    g_top_last_key = main_key;
+                }
+                const float sx = lay->main_r.w / 256.0f;
+                const float sy = lay->main_r.h / 192.0f;
+                vgl_blit_sub(&g_top_tex[g_top_tex_idx], job.main_px, main_upload,
+                             lay->main_r.x + (float)s_main_bbox.x0 * sx,
+                             lay->main_r.y + (float)s_main_bbox.y0 * sy,
+                             (float)(s_main_bbox.x1 - s_main_bbox.x0) * sx,
+                             (float)(s_main_bbox.y1 - s_main_bbox.y0) * sy,
+                             (float)s_main_bbox.x0 / 256.0f, (float)s_main_bbox.y0 / 192.0f,
+                             (float)s_main_bbox.x1 / 256.0f, (float)s_main_bbox.y1 / 192.0f,
                              1, 1, 1.0f, NULL, NULL);
             }
         } else {
+            s_main_bbox.valid = 0;
+            if (main_upload) {
+                if (g_top_tex[g_top_tex_idx]) g_top_tex_idx = (g_top_tex_idx + 1) % VGL_TEX_RING;
+                g_top_last_key = main_key;
+            }
             vgl_blit(&g_top_tex[g_top_tex_idx], job.main_px, main_upload,
                      lay->main_r.x, lay->main_r.y, lay->main_r.w, lay->main_r.h, job.has_3d ? 1 : 0);
         }
@@ -1731,6 +1860,7 @@ void frontend_backend_frame(AcwwShm *shm) {
         g_render_job.bldcnt_b = bldcnt_b;
         g_render_job.bldy_b = bldy_b;
         g_render_job.scene_id = gs.scene_id;
+        g_render_job.camera_mode = gs.camera_mode;
         g_render_job.iris_progress = iris_now;
         g_render_job.sub_u0 = sub_u0;
         g_render_job.sub_v0 = sub_v0;

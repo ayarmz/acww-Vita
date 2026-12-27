@@ -814,6 +814,11 @@ BOOL FtrActor::postDelete(s32 a) {
             }
             spawnActorC0AtCenter();
         }
+#ifdef __vita__
+        if (Scene_InTown() && !isRemoving()) {
+            FtrActorGrid_GetInstance()->clearActor(this);
+        }
+#endif
         FtrActorTable_GetInstance()->remove(this);
     }
     return Actor::postDelete(a);

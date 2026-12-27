@@ -323,13 +323,33 @@ extern "C" RoomFtrState *RoomFtrState_GetForScene(u32 id) {
     return 0;
 }
 
+#ifdef __vita__
+extern "C" {
+s32 Port_FtrTownGetSwitch(s32 x, s32 z);
+void Port_FtrTownSetSwitch(s32 x, s32 z, u8 on);
+s32 Port_FtrTownGetGyroidBeat(s32 x, s32 z);
+s32 Port_FtrTownSetGyroidBeat(s32 x, s32 z, s32 beat);
+s32 Port_FtrTownRemoveGyroidBeat(s32 x, s32 z);
+void Port_FtrTrackTile(s32 x, s32 z);
+}
+#endif
+
 extern "C" s32 RoomFtrState_GetSwitch(s32 a, s32 b, s32 c, u32 d) {
+#ifdef __vita__
+    if (d == 0) return c == 0 ? Port_FtrTownGetSwitch(a, b) : 0;
+#endif
     RoomFtrState *r = RoomFtrState_GetForScene(d);
     if (r) return r->getSwitch(a, b, c);
     return 0;
 }
 
 extern "C" void RoomFtrState_SetSwitch(s32 a, s32 b, s32 c, u8 d, u8 e) {
+#ifdef __vita__
+    if (e == 0) {
+        if (c == 0) Port_FtrTownSetSwitch(a, b, d);
+        return;
+    }
+#endif
     RoomFtrState *r = RoomFtrState_GetForScene(e);
     if (r) {
         r->setSwitch(a, b, c, d);
@@ -337,18 +357,27 @@ extern "C" void RoomFtrState_SetSwitch(s32 a, s32 b, s32 c, u8 d, u8 e) {
 }
 
 extern "C" s32 RoomFtrState_GetGyroidBeat(s32 a, s32 b, u32 c) {
+#ifdef __vita__
+    if (c == 0) return Port_FtrTownGetGyroidBeat(a, b);
+#endif
     RoomFtrState *r = RoomFtrState_GetForScene(c);
     if (r) return r->getGyroidBeat(a, b);
     return -1;
 }
 
 extern "C" s32 RoomFtrState_SetGyroidBeat(s32 a, s32 b, s32 c, u32 d) {
+#ifdef __vita__
+    if (d == 0) return Port_FtrTownSetGyroidBeat(a, b, c);
+#endif
     RoomFtrState *r = RoomFtrState_GetForScene(d);
     if (r) return r->setGyroidBeat(a, b, c);
     return 0;
 }
 
 extern "C" s32 RoomFtrState_RemoveGyroidBeat(s32 a, s32 b, u32 c) {
+#ifdef __vita__
+    if (c == 0) return Port_FtrTownRemoveGyroidBeat(a, b);
+#endif
     RoomFtrState *r = RoomFtrState_GetForScene(c);
     if (r) return r->removeGyroidBeat(a, b);
     return 0;
@@ -654,6 +683,9 @@ extern "C" void FtrSync_PlaceFurniture(s32 a, s32 b, s32 c, s32 d, s32 e, s32 f,
             FtrFootprint_Destruct(&pk);
             return;
         }
+#ifdef __vita__
+        if (a == 0 && d == 0) Port_FtrTrackTile(x, y);
+#endif
         ((void (*)(s32, s32, s32, s32, s32))RoomFtrState_SetSwitch)(x, y, d, e, a);
         if (f != 0 && e != 0 && idx == 0) {
             RoomFtrState_SetGyroidBeat(x, y, g, a);

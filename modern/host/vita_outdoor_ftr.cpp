@@ -1,4 +1,8 @@
 #ifdef __vita__
+#include <psp2/io/fcntl.h>
+#include <psp2/io/stat.h>
+#include <stdio.h>
+#include <string.h>
 #include "types.h"
 #include "vita_config.h"
 #include "vita_perf.h"
@@ -28,6 +32,8 @@ BOOL FtrActor_IsPosClearOfCharacters(void *pos, s32 a, s32 b, s32 c, s32 d);
 void FieldPos_FromUnitCenter(void *v, s32 x, s32 z);
 void FieldPos_ToUnit(s32 *ox, s32 *oz, VecFx32 *v);
 void PlayerActor_OffsetByAngle(VecFx32 *out, void *o, const VecFx32 *in, const s16 *ang, const s32 *p);
+s32 Item_GetFurnitureIndex(void *p);
+const char *pxi7_save_path(void);
 extern void *gCommManager;
 extern u32 sPlttVramUsed, sPlttVramSize;
 }
@@ -311,8 +317,287 @@ extern "C" const unsigned char *Port_FtrShape(unsigned short *p, int x, int z) {
     return (vita_config_get_outdoor_ftr() && Scene_InTown()) ? kNone : 0;
 }
 
+enum { OFTR_MAGIC = 0x5254464Fu, OFTR_VER = 1, OFTR_MAX = 512 };
+struct OftrHeader { u32 magic; u16 version; u16 count; u32 reserved; };
+struct OftrEntry  { u8 x; u8 z; u16 ftrIndex; u8 flags; u8 gyroidBeat; u16 reserved; };
+
+static OftrEntry sTownStates[OFTR_MAX];
+static u16 sTownStateCount = 0;
+static int sStateLoaded = 0;
+static volatile int sStateDirty = 0;
+static volatile int sStateLock = 0;
+
+static inline void oftr_lock(void) { while (__atomic_test_and_set(&sStateLock, __ATOMIC_ACQUIRE)) {} }
+static inline void oftr_unlock(void) { __atomic_clear(&sStateLock, __ATOMIC_RELEASE); }
+
+static int oftr_read_all(SceUID fd, void *dst, u32 n) {
+    u8 *p = (u8 *)dst;
+    u32 got = 0;
+    while (got < n) {
+        int r = sceIoRead(fd, p + got, n - got);
+        if (r <= 0) return 0;
+        got += (u32)r;
+    }
+    return 1;
+}
+
+static int oftr_write_all(SceUID fd, const void *src, u32 n) {
+    const u8 *p = (const u8 *)src;
+    u32 put = 0;
+    while (put < n) {
+        int r = sceIoWrite(fd, p + put, n - put);
+        if (r <= 0) return 0;
+        put += (u32)r;
+    }
+    return 1;
+}
+
+static void oftr_ensure_loaded_locked(void) {
+    if (sStateLoaded) return;
+    sStateLoaded = 1;
+    sTownStateCount = 0;
+    const char *sp = pxi7_save_path();
+    if (!sp || !*sp) return;
+    char path[1088];
+    snprintf(path, sizeof path, "%s.oftr", sp);
+    SceUID fd = sceIoOpen(path, SCE_O_RDONLY, 0);
+    if (fd < 0) return;
+    OftrHeader hdr;
+    if (oftr_read_all(fd, &hdr, sizeof hdr) &&
+        hdr.magic == OFTR_MAGIC &&
+        hdr.version == OFTR_VER &&
+        hdr.count <= OFTR_MAX) {
+        if (hdr.count == 0 || oftr_read_all(fd, sTownStates, (u32)hdr.count * sizeof(OftrEntry))) {
+            sTownStateCount = hdr.count;
+        }
+    }
+    sceIoClose(fd);
+}
+
+static int oftr_find_locked(u8 x, u8 z) {
+    for (u16 i = 0; i < sTownStateCount; i++) {
+        if (sTownStates[i].x == x && sTownStates[i].z == z) return (int)i;
+    }
+    return -1;
+}
+
+static int oftr_remove_locked(u8 x, u8 z) {
+    int idx = oftr_find_locked(x, z);
+    if (idx < 0) return 0;
+    sTownStateCount--;
+    if ((u16)idx < sTownStateCount) {
+        sTownStates[idx] = sTownStates[sTownStateCount];
+    }
+    __atomic_store_n(&sStateDirty, 1, __ATOMIC_RELEASE);
+    return 1;
+}
+
+extern "C" void Port_FtrTrackTile(s32 x, s32 z) {
+    if (vita_config_get_outdoor_ftr() && Scene_InTown()) {
+        track_add(x, z);
+    }
+}
+
+extern "C" int Port_FtrTownFindBest(s32 px, s32 pz, s32 maxDist, s32 *ox, s32 *oz, u16 *oit) {
+    if (!sTrackedValid || sTrackedFull || gSceneBlockMap != sTrackedMap) return 0;
+    s32 best = maxDist;
+    s32 bx = 0, bz = 0;
+    u16 bit = 0;
+    for (int i = 0; i < sTrackedCount; i++) {
+        s32 x = sTracked[i] & 0xff, z = sTracked[i] >> 8;
+        s32 dx = x >= px ? x - px : px - x;
+        s32 dz = z >= pz ? z - pz : pz - z;
+        s32 d = dx > dz ? dx : dz;
+        if (d >= best) continue;
+        if (FtrMgr_HasActorAtTown(x, z)) continue;
+        u16 it = Port_FtrTownItem(x, z);
+        if (it != 0 && Port_FtrTownClear(x, z, it)) {
+            best = d;
+            bx = x;
+            bz = z;
+            bit = it;
+        }
+    }
+    *ox = bx;
+    *oz = bz;
+    *oit = bit;
+    return 1;
+}
+
+extern "C" s32 Port_FtrTownGetSwitch(s32 x, s32 z) {
+    if (x < 0 || z < 0 || x > 255 || z > 255) return 0;
+    u16 *t = tile(x, z);
+    if (!t || !is_ftr(*t)) return 0;
+    u16 fi = (u16)Item_GetFurnitureIndex(t);
+    s32 res = 0;
+    oftr_lock();
+    oftr_ensure_loaded_locked();
+    int idx = oftr_find_locked((u8)x, (u8)z);
+    if (idx >= 0 && sTownStates[idx].ftrIndex == fi && (sTownStates[idx].flags & 1u)) {
+        res = 1;
+    }
+    oftr_unlock();
+    return res;
+}
+
+extern "C" void Port_FtrTownSetSwitch(s32 x, s32 z, u8 on) {
+    if (x < 0 || z < 0 || x > 255 || z > 255) return;
+    u16 *t = tile(x, z);
+    oftr_lock();
+    oftr_ensure_loaded_locked();
+    if (!t || !is_ftr(*t)) {
+        oftr_remove_locked((u8)x, (u8)z);
+        oftr_unlock();
+        return;
+    }
+    u16 fi = (u16)Item_GetFurnitureIndex(t);
+    int idx = oftr_find_locked((u8)x, (u8)z);
+    if (idx >= 0) {
+        OftrEntry *e = &sTownStates[idx];
+        u8 oldFlags = (e->ftrIndex == fi) ? e->flags : 0u;
+        u8 newFlags = (u8)((oldFlags & ~1u) | (on ? 1u : 0u));
+        if (newFlags == 0u) {
+            oftr_remove_locked((u8)x, (u8)z);
+        } else if (e->ftrIndex != fi || e->flags != newFlags) {
+            e->ftrIndex = fi;
+            e->flags = newFlags;
+            if (!(oldFlags & 2u)) e->gyroidBeat = 0;
+            __atomic_store_n(&sStateDirty, 1, __ATOMIC_RELEASE);
+        }
+    } else if (on && sTownStateCount < OFTR_MAX) {
+        OftrEntry *e = &sTownStates[sTownStateCount++];
+        e->x = (u8)x;
+        e->z = (u8)z;
+        e->ftrIndex = fi;
+        e->flags = 1u;
+        e->gyroidBeat = 0u;
+        e->reserved = 0u;
+        __atomic_store_n(&sStateDirty, 1, __ATOMIC_RELEASE);
+    }
+    oftr_unlock();
+}
+
+extern "C" s32 Port_FtrTownGetGyroidBeat(s32 x, s32 z) {
+    if (x < 0 || z < 0 || x > 255 || z > 255) return -1;
+    u16 *t = tile(x, z);
+    if (!t || !is_ftr(*t)) return -1;
+    u16 fi = (u16)Item_GetFurnitureIndex(t);
+    s32 res = -1;
+    oftr_lock();
+    oftr_ensure_loaded_locked();
+    int idx = oftr_find_locked((u8)x, (u8)z);
+    if (idx >= 0 && sTownStates[idx].ftrIndex == fi && (sTownStates[idx].flags & 2u)) {
+        res = (s32)sTownStates[idx].gyroidBeat;
+    }
+    oftr_unlock();
+    return res;
+}
+
+extern "C" s32 Port_FtrTownSetGyroidBeat(s32 x, s32 z, s32 beat) {
+    if (x < 0 || z < 0 || x > 255 || z > 255) return 0;
+    u16 *t = tile(x, z);
+    if (!t || !is_ftr(*t)) return 0;
+    u16 fi = (u16)Item_GetFurnitureIndex(t);
+    u8 b = (u8)(beat & 0xf);
+    oftr_lock();
+    oftr_ensure_loaded_locked();
+    int idx = oftr_find_locked((u8)x, (u8)z);
+    if (idx >= 0) {
+        OftrEntry *e = &sTownStates[idx];
+        u8 oldFlags = (e->ftrIndex == fi) ? e->flags : 0u;
+        u8 newFlags = (u8)(oldFlags | 2u);
+        if (e->ftrIndex != fi || e->flags != newFlags || e->gyroidBeat != b) {
+            e->ftrIndex = fi;
+            e->flags = newFlags;
+            e->gyroidBeat = b;
+            __atomic_store_n(&sStateDirty, 1, __ATOMIC_RELEASE);
+        }
+    } else if (sTownStateCount < OFTR_MAX) {
+        OftrEntry *e = &sTownStates[sTownStateCount++];
+        e->x = (u8)x;
+        e->z = (u8)z;
+        e->ftrIndex = fi;
+        e->flags = 2u;
+        e->gyroidBeat = b;
+        e->reserved = 0u;
+        __atomic_store_n(&sStateDirty, 1, __ATOMIC_RELEASE);
+    }
+    oftr_unlock();
+    return 1;
+}
+
+extern "C" s32 Port_FtrTownRemoveGyroidBeat(s32 x, s32 z) {
+    if (x < 0 || z < 0 || x > 255 || z > 255) return 0;
+    oftr_lock();
+    oftr_ensure_loaded_locked();
+    int idx = oftr_find_locked((u8)x, (u8)z);
+    if (idx >= 0) {
+        OftrEntry *e = &sTownStates[idx];
+        if (e->flags & 2u) {
+            e->flags &= ~2u;
+            e->gyroidBeat = 0u;
+            if (e->flags == 0u) {
+                oftr_remove_locked((u8)x, (u8)z);
+            } else {
+                __atomic_store_n(&sStateDirty, 1, __ATOMIC_RELEASE);
+            }
+        }
+    }
+    oftr_unlock();
+    return 1;
+}
+
+extern "C" void vita_outdoor_ftr_flush_sidecar(void) {
+    if (!__atomic_load_n(&sStateDirty, __ATOMIC_ACQUIRE)) return;
+    const char *sp = pxi7_save_path();
+    if (!sp || !*sp) return;
+    static OftrEntry sSnap[OFTR_MAX];
+    oftr_lock();
+    u16 cnt = sTownStateCount;
+    if (cnt > 0) memcpy(sSnap, sTownStates, (size_t)cnt * sizeof(OftrEntry));
+    __atomic_store_n(&sStateDirty, 0, __ATOMIC_RELEASE);
+    oftr_unlock();
+
+    char dst[1088], tmp[1096];
+    snprintf(dst, sizeof dst, "%s.oftr", sp);
+    snprintf(tmp, sizeof tmp, "%s.oftr.tmp", sp);
+    SceUID fd = sceIoOpen(tmp, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0777);
+    if (fd < 0) {
+        __atomic_store_n(&sStateDirty, 1, __ATOMIC_RELEASE);
+        return;
+    }
+    OftrHeader hdr;
+    hdr.magic = OFTR_MAGIC;
+    hdr.version = OFTR_VER;
+    hdr.count = cnt;
+    hdr.reserved = 0u;
+    int ok = oftr_write_all(fd, &hdr, sizeof hdr);
+    if (ok && cnt > 0) {
+        ok = oftr_write_all(fd, sSnap, (u32)cnt * sizeof(OftrEntry));
+    }
+    sceIoClose(fd);
+    if (ok) {
+        sceIoRemove(dst);
+        if (sceIoRename(tmp, dst) < 0) {
+            sceIoRemove(tmp);
+            __atomic_store_n(&sStateDirty, 1, __ATOMIC_RELEASE);
+        }
+    } else {
+        sceIoRemove(tmp);
+        __atomic_store_n(&sStateDirty, 1, __ATOMIC_RELEASE);
+    }
+}
+
 extern "C" void Port_FtrSetUnit(int x, int z, unsigned short old, unsigned short item) {
     if (!vita_config_get_outdoor_ftr() || !Scene_InTown() || old == item) return;
+    if (is_ftr(old) && (!is_ftr(item) || ((old & ~3u) != (item & ~3u)))) {
+        if (x >= 0 && z >= 0 && x <= 255 && z <= 255) {
+            oftr_lock();
+            oftr_ensure_loaded_locked();
+            oftr_remove_locked((u8)x, (u8)z);
+            oftr_unlock();
+        }
+    }
     if (is_ftr(old)) squares(old, x, z, FALSE);
     if (is_ftr(item) || item == COVERED) track_add(x, z);
     if (solid_ftr(x, z)) squares(item, x, z, TRUE);

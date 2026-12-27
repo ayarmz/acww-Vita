@@ -356,6 +356,7 @@ extern "C" u32 Port_FtrTownMax(void);
 extern "C" void Port_FtrPoolEnd(void);
 extern "C" u16 Port_FtrTownItem(s32 x, s32 z);
 extern "C" void FtrMgr_UpdateTown(void);
+extern "C" int Port_FtrTownFindBest(s32 px, s32 pz, s32 maxDist, s32 *ox, s32 *oz, u16 *oit);
 extern "C" BOOL Port_FtrTownUsable(void);
 extern "C" BOOL Port_FtrTownClear(s32 x, s32 z, u16 item);
 extern "C" void Vita_ResetTownStereoSong(void);
@@ -979,11 +980,29 @@ BOOL FtrActorGrid::setCell(FtrActor *actor, s32 x, s32 y, u8 layer) {
 // @0x2235648 unk_022350c8.cpp
 BOOL FtrActorGrid::clearCell(FtrActor *actor, s32 x, s32 y, u8 layer) {
     u8 *p = &cells[layer & 1][y & (FTR_GRID - 1)][x & (FTR_GRID - 1)];
-    if (FtrActorTable_GetInstance()->indexOf(actor) != -1) {
-        *p = 0xff;
+    s32 i = FtrActorTable_GetInstance()->indexOf(actor);
+    if (i != -1) {
+        if (*p == (u8)i) {
+            *p = 0xff;
+        }
         return TRUE;
     }
     return FALSE;
+}
+
+void FtrActorGrid::clearActor(FtrActor *actor) {
+    s32 i = FtrActorTable_GetInstance()->indexOf(actor);
+    if (i == -1) return;
+    u8 id = (u8)i;
+    for (u32 l = 0; l < 2; l++) {
+        for (u32 y = 0; y < FTR_GRID; y++) {
+            for (u32 x = 0; x < FTR_GRID; x++) {
+                if (cells[l][y][x] == id) {
+                    cells[l][y][x] = 0xff;
+                }
+            }
+        }
+    }
 }
 
 // @0x2235624 unk_022350c8.cpp
@@ -3467,6 +3486,8 @@ extern "C" void FtrMgr_UpdateTown(void) {
     static s32 sLastPx = -9999, sLastPz = -9999;
     static u32 sScanTick = 0;
     static int sSpawnPending = 0;
+    static FtrActor *sEvictingAct = NULL;
+    static u8 sSpawnCooldown = 0;
     static FtrActor *sCacheAct[32];
     static s32 sCachePosX[32], sCachePosZ[32], sCacheTileX[32], sCacheTileZ[32];
     const s32 WINDOW = FTR_GRID / 2 - 2;
@@ -3475,6 +3496,8 @@ extern "C" void FtrMgr_UpdateTown(void) {
         sLastPz = -9999;
         sScanTick = 0;
         sSpawnPending = 0;
+        sEvictingAct = NULL;
+        sSpawnCooldown = 0;
         for (u32 i = 0; i < 32; i++) sCacheAct[i] = NULL;
         return;
     }
@@ -3487,10 +3510,15 @@ extern "C" void FtrMgr_UpdateTown(void) {
     FtrActorTable *tab = FtrActorTable_GetInstance();
     const u32 maxFtr = FtrMgr_GetMaxFurniture();
     s32 far = -1, farDist = -1;
+    int seenEvicting = 0;
     for (u32 i = 0; i < maxFtr; i++) {
         FtrActor *a = tab->get(i);
         if (a == NULL) {
             if (i < 32) sCacheAct[i] = NULL;
+            continue;
+        }
+        if (a == sEvictingAct) {
+            seenEvicting = 1;
             continue;
         }
         if (a->isNotIdle()) {
@@ -3530,10 +3558,18 @@ extern "C" void FtrMgr_UpdateTown(void) {
             far = i;
         }
     }
+    if (!seenEvicting) {
+        sEvictingAct = NULL;
+    }
+    if (sSpawnCooldown > 0) {
+        sSpawnCooldown--;
+        return;
+    }
     sScanTick++;
     if (!sSpawnPending && px == sLastPx && pz == sLastPz && (sScanTick & 7u) != 0u) {
         return;
     }
+    const int moved = (px != sLastPx || pz != sLastPz);
     sLastPx = px;
     sLastPz = pz;
     const u32 freeSlots = tab->countFree();
@@ -3549,29 +3585,35 @@ extern "C" void FtrMgr_UpdateTown(void) {
     FtrActorGrid *grid = FtrActorGrid_GetInstance();
     s32 bx = 0, bz = 0;
     u16 bit = 0;
-    s32 r = best - 1;
-    if (r > WINDOW) r = WINDOW;
-    for (s32 z = pz - r; z <= pz + r; z++) {
-        s32 lim = best - 1;
-        if (lim < 0) break;
-        s32 dz = z >= pz ? z - pz : pz - z;
-        if (dz >= best) continue;
-        if (lim > WINDOW) lim = WINDOW;
-        for (s32 x = px - lim; x <= px + lim; x++) {
-            s32 dx = x >= px ? x - px : px - x;
-            s32 d = dx > dz ? dx : dz;
-            if (d >= best) {
-                continue;
-            }
-            if (grid->getActor(x, z, 0) != NULL) {
-                continue;
-            }
-            u16 it = Port_FtrTownItem(x, z);
-            if (it != 0 && Port_FtrTownClear(x, z, it)) {
-                best = d;
-                bx = x;
-                bz = z;
-                bit = it;
+    if (Port_FtrTownFindBest(px, pz, best, &bx, &bz, &bit)) {
+        if (bit != 0) {
+            best = FtrMgr_TownDist(bx - px, bz - pz);
+        }
+    } else {
+        s32 r = best - 1;
+        if (r > WINDOW) r = WINDOW;
+        for (s32 z = pz - r; z <= pz + r; z++) {
+            s32 lim = best - 1;
+            if (lim < 0) break;
+            s32 dz = z >= pz ? z - pz : pz - z;
+            if (dz >= best) continue;
+            if (lim > WINDOW) lim = WINDOW;
+            for (s32 x = px - lim; x <= px + lim; x++) {
+                s32 dx = x >= px ? x - px : px - x;
+                s32 d = dx > dz ? dx : dz;
+                if (d >= best) {
+                    continue;
+                }
+                if (grid->getActor(x, z, 0) != NULL) {
+                    continue;
+                }
+                u16 it = Port_FtrTownItem(x, z);
+                if (it != 0 && Port_FtrTownClear(x, z, it)) {
+                    best = d;
+                    bx = x;
+                    bz = z;
+                    bit = it;
+                }
             }
         }
     }
@@ -3581,24 +3623,27 @@ extern "C" void FtrMgr_UpdateTown(void) {
     }
     if (freeSlots == 0) {
         if (far >= 0 && farDist > best + 1) {
-            ProcBase_RequestDelete(tab->get(far));
+            sEvictingAct = tab->get(far);
+            ProcBase_RequestDelete(sEvictingAct);
             sSpawnPending = 1;
         } else {
             sSpawnPending = 0;
         }
         return;
     }
-    // Max 1 furniture spawn per 20-Hz tick; remaining nearby furniture spawns on the following ticks
+    // Max 1 furniture spawn per 20-Hz tick; gently pace spawns while walking
     sSpawnPending = 1;
     gFtrSpawnBlockX = bx >> 4;
     gFtrSpawnBlockZ = bz >> 4;
     FtrMgr_SpawnFurniture(bx & 15, bz & 15, Item_GetFurnitureIndex(&bit), Item_GetFurnitureDirection(&bit), 0, 0);
     gFtrSpawnBlockX = 0;
     gFtrSpawnBlockZ = 0;
+    sSpawnCooldown = moved ? 2 : 1;
 }
 
 extern "C" BOOL FtrMgr_HasActorAtTown(s32 x, s32 z) {
-    return sFurnitureManager != NULL && Scene_InTown() && FtrActorGrid_GetInstance()->getActor(x, z, 0) != NULL;
+    FtrActor *a = FtrActorGrid_GetInstance()->getActor(x, z, 0);
+    return sFurnitureManager != NULL && Scene_InTown() && a != NULL && a->isVisible();
 }
 
 extern "C" BOOL FtrMgr_IsTouchingTown(void) {

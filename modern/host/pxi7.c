@@ -394,10 +394,14 @@ static void save_flush_once(int allow_backup) {
     sceKernelUnlockMutex(sSaveMtx, 1);
 
     if (hi > lo) {
+        extern void vita_outdoor_ftr_flush_sidecar(void);
         save_write_disk(sSaveSnap, sz, lo, hi - lo);
+        vita_outdoor_ftr_flush_sidecar();
         if (allow_backup) save_write_backup(sSaveSnap, sz);
     }
 }
+
+const char *pxi7_save_path(void) { return sSavePath; }
 
 static int vita_save_thread(SceSize args, void *argp) {
     (void)args; (void)argp;

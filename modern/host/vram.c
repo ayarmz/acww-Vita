@@ -54,7 +54,7 @@ static u8 *const sWinMem[NWIN] = {sWinBgA, sWinBgB, sWinObjA, sWinObjB, sWinLcdc
 // the windows in granules of 16 KB (every bank's size and place is a multiple): which bank shows there (-1: none)
 // and at which offset in the bank
 enum { NGRAN = (0x80000 + 0x20000 + 0x40000 + 0x20000 + 0xa4000) / GRANULE };
-static struct { u8 *win; s32 bank; u32 off; } sGran[NGRAN];
+static struct { u8 *win; s32 bank; u32 off; u8 win_idx; } sGran[NGRAN];
 
 // the CPU address of bank i under control value c, or 0
 static u32 bank_address(int i, u8 c) {
@@ -111,6 +111,7 @@ static u32 sTexVramGen = 1;
 static u32 sVramTouchGen = 1;
 static u32 sVramFlushedGen = 0;
 static u16 sVramDeferredMask = 0;
+static u8 sVramDirtyWinMask = 0x1fu;
 #endif
 #ifdef __vita__
 #include <arm_neon.h>
@@ -139,6 +140,9 @@ void host_vram_flush_masked(u16 skip_bank_mask) {
 #endif
     for (int g = 0; g < NGRAN; g++) {
         if (sGran[g].bank >= 0) {
+#ifdef __vita__
+            if (!(sVramDirtyWinMask & (1u << sGran[g].win_idx)) && !(sVramDeferredMask & (1u << sGran[g].bank))) continue;
+#endif
             if (skip_bank_mask & (1u << sGran[g].bank)) continue;
             u8 *dst = sBanks + sOffset[sGran[g].bank] + sGran[g].off;
             u32 off = vram_granule_diff(dst, sGran[g].win);
@@ -150,8 +154,9 @@ void host_vram_flush_masked(u16 skip_bank_mask) {
         }
     }
 #ifdef __vita__
-    sVramDeferredMask = (touch != sVramFlushedGen) ? skip_bank_mask : (u16)(sVramDeferredMask & skip_bank_mask);
+    sVramDeferredMask = (touch != sVramFlushedGen) ? (u16)(sVramDeferredMask | skip_bank_mask) : (u16)(sVramDeferredMask & skip_bank_mask);
     sVramFlushedGen = touch;
+    sVramDirtyWinMask = 0;
 #endif
 }
 void host_vram_flush(void) {
@@ -206,9 +211,6 @@ static void remap(void) {
 u32 host_vram_tex_gen(void) { return sTexVramGen; }
 
 void *host_vram_lcdc_direct(unsigned int addr, unsigned int len) {
-#ifdef __vita__
-    sVramTouchGen++;
-#endif
     if (addr >= 0x06800000u && addr < 0x06800000u + BANK_TOTAL) {
         u32 off = addr - 0x06800000u;
         u32 end = off + len;
@@ -244,6 +246,7 @@ void host_vram_control(u32 addr, u8 value) {
     if (sCnt[i] == value) return;
 #ifdef __vita__
     sVramTouchGen++;
+    sVramDirtyWinMask = 0x1fu;
 #endif
     sCnt[i] = value;
     sBankGen[i]++;
@@ -255,11 +258,14 @@ void host_vram_control(u32 addr, u8 value) {
 // reported once and gets a scratch area, as the anonymous pages there did before
 static u8 sScratch[0x80000];
 void *HostVram_CpuPtr(unsigned int a) {
-#ifdef __vita__
-    sVramTouchGen++;
-#endif
     for (unsigned w = 0; w < NWIN; w++)
-        if (a >= kWindows[w].base && a - kWindows[w].base < kWindows[w].size) return sWinMem[w] + (a - kWindows[w].base);
+        if (a >= kWindows[w].base && a - kWindows[w].base < kWindows[w].size) {
+#ifdef __vita__
+            sVramTouchGen++;
+            sVramDirtyWinMask |= (u8)(1u << w);
+#endif
+            return sWinMem[w] + (a - kWindows[w].base);
+        }
     static int reported;
     if (!reported++) fprintf(stderr, "vram: CPU address %08x outside the VRAM windows (frame %llu)\n", a, (unsigned long long)host_frame());
     return sScratch;
@@ -274,6 +280,6 @@ void host_vram_init(void) {
     for (int i = 0; i < 9; i++) { sOffset[i] = total; total += kSize[i]; }
     int g = 0;
     for (unsigned w = 0; w < NWIN; w++)
-        for (u32 off = 0; off < kWindows[w].size; off += GRANULE, g++) sGran[g].win = sWinMem[w] + off;
+        for (u32 off = 0; off < kWindows[w].size; off += GRANULE, g++) { sGran[g].win = sWinMem[w] + off; sGran[g].win_idx = (u8)w; }
     remap();
 }

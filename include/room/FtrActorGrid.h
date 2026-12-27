@@ -23,6 +23,7 @@ public:
     s32 getIndex(s32 x, s32 y, s32 layer);
     BOOL clearCell(FtrActor *actor, s32 x, s32 y, u8 layer);
     BOOL setCell(FtrActor *actor, s32 x, s32 y, u8 layer);
+    void clearActor(FtrActor *actor);
     void clear();
 };
 

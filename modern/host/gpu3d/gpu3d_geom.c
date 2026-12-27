@@ -295,6 +295,37 @@ static void mtx_mult(Mtx *cur, const Mtx *a) {
         }
     *cur = r;
 }
+// *cur = a(4x3) * *cur (36 muls instead of 64)
+static void mtx_mult_4x3(Mtx *cur, const u32 p[12]) {
+    Mtx r;
+    const s32 a00 = (s32)p[0], a01 = (s32)p[1], a02 = (s32)p[2];
+    const s32 a10 = (s32)p[3], a11 = (s32)p[4], a12 = (s32)p[5];
+    const s32 a20 = (s32)p[6], a21 = (s32)p[7], a22 = (s32)p[8];
+    const s32 a30 = (s32)p[9], a31 = (s32)p[10], a32 = (s32)p[11];
+    for (int j = 0; j < 4; j++) {
+        const s64 c0 = cur->m[j], c1 = cur->m[4 + j], c2 = cur->m[8 + j], c3 = cur->m[12 + j];
+        r.m[j]      = (s32)(((s64)a00 * c0 + (s64)a01 * c1 + (s64)a02 * c2) >> 12);
+        r.m[4 + j]  = (s32)(((s64)a10 * c0 + (s64)a11 * c1 + (s64)a12 * c2) >> 12);
+        r.m[8 + j]  = (s32)(((s64)a20 * c0 + (s64)a21 * c1 + (s64)a22 * c2) >> 12);
+        r.m[12 + j] = (s32)(((s64)a30 * c0 + (s64)a31 * c1 + (s64)a32 * c2) >> 12) + (s32)c3;
+    }
+    *cur = r;
+}
+// *cur = a(3x3) * *cur (27 muls instead of 64; row 3 unchanged)
+static void mtx_mult_3x3(Mtx *cur, const u32 p[9]) {
+    Mtx r;
+    const s32 a00 = (s32)p[0], a01 = (s32)p[1], a02 = (s32)p[2];
+    const s32 a10 = (s32)p[3], a11 = (s32)p[4], a12 = (s32)p[5];
+    const s32 a20 = (s32)p[6], a21 = (s32)p[7], a22 = (s32)p[8];
+    for (int j = 0; j < 4; j++) {
+        const s64 c0 = cur->m[j], c1 = cur->m[4 + j], c2 = cur->m[8 + j];
+        r.m[j]      = (s32)(((s64)a00 * c0 + (s64)a01 * c1 + (s64)a02 * c2) >> 12);
+        r.m[4 + j]  = (s32)(((s64)a10 * c0 + (s64)a11 * c1 + (s64)a12 * c2) >> 12);
+        r.m[8 + j]  = (s32)(((s64)a20 * c0 + (s64)a21 * c1 + (s64)a22 * c2) >> 12);
+        r.m[12 + j] = cur->m[12 + j];
+    }
+    *cur = r;
+}
 static void mtx_scale(Mtx *cur, const s32 *p) {
     for (int i = 0; i < 3; i++)
         for (int j = 0; j < 4; j++) cur->m[i * 4 + j] = (s32)(((s64)p[i] * cur->m[i * 4 + j]) >> 12);
@@ -305,8 +336,22 @@ static void mtx_trans(Mtx *cur, const s32 *p) {
 }
 static void update_clip(void) {
     if (!sClipDirty) return;
-    sClip = sProj;
-    mtx_mult(&sClip, &sPos);  // clip = position * projection
+    if (sPos.m[3] == 0 && sPos.m[7] == 0 && sPos.m[11] == 0 && sPos.m[15] == 0x1000) {
+        const s32 a00 = sPos.m[0],  a01 = sPos.m[1],  a02 = sPos.m[2];
+        const s32 a10 = sPos.m[4],  a11 = sPos.m[5],  a12 = sPos.m[6];
+        const s32 a20 = sPos.m[8],  a21 = sPos.m[9],  a22 = sPos.m[10];
+        const s32 a30 = sPos.m[12], a31 = sPos.m[13], a32 = sPos.m[14];
+        for (int j = 0; j < 4; j++) {
+            const s64 c0 = sProj.m[j], c1 = sProj.m[4 + j], c2 = sProj.m[8 + j], c3 = sProj.m[12 + j];
+            sClip.m[j]      = (s32)(((s64)a00 * c0 + (s64)a01 * c1 + (s64)a02 * c2) >> 12);
+            sClip.m[4 + j]  = (s32)(((s64)a10 * c0 + (s64)a11 * c1 + (s64)a12 * c2) >> 12);
+            sClip.m[8 + j]  = (s32)(((s64)a20 * c0 + (s64)a21 * c1 + (s64)a22 * c2) >> 12);
+            sClip.m[12 + j] = (s32)(((s64)a30 * c0 + (s64)a31 * c1 + (s64)a32 * c2) >> 12) + (s32)c3;
+        }
+    } else {
+        sClip = sProj;
+        mtx_mult(&sClip, &sPos);  // clip = position * projection
+    }
     sClipDirty = 0;
     sClipGen++;
 #ifdef ACWW_VITAGL_RENDER
@@ -1017,17 +1062,20 @@ static void execute(u8 cmd, const u32 *p) {
         break;
     case 0x18: for (int i = 0; i < 16; i++) a.m[i] = (s32)p[i]; apply_mult(&a); break;
     case 0x19:
-        for (int r = 0; r < 4; r++) {
-            for (int c = 0; c < 3; c++) a.m[r * 4 + c] = (s32)p[r * 3 + c];
-            a.m[r * 4 + 3] = r == 3 ? 0x1000 : 0;
+        switch (sMtxMode) {
+        case 0: mtx_mult_4x3(&sProj, p); sClipDirty = 1; break;
+        case 1: mtx_mult_4x3(&sPos, p); sClipDirty = 1; break;
+        case 2: mtx_mult_4x3(&sPos, p); mtx_mult_4x3(&sVec, p); sClipDirty = 1; break;
+        default: mtx_mult_4x3(&sTex, p); break;
         }
-        apply_mult(&a);
         break;
     case 0x1a:
-        mtx_identity(&a);
-        for (int r = 0; r < 3; r++)
-            for (int c = 0; c < 3; c++) a.m[r * 4 + c] = (s32)p[r * 3 + c];
-        apply_mult(&a);
+        switch (sMtxMode) {
+        case 0: mtx_mult_3x3(&sProj, p); sClipDirty = 1; break;
+        case 1: mtx_mult_3x3(&sPos, p); sClipDirty = 1; break;
+        case 2: mtx_mult_3x3(&sPos, p); mtx_mult_3x3(&sVec, p); sClipDirty = 1; break;
+        default: mtx_mult_3x3(&sTex, p); break;
+        }
         break;
     case 0x1b: {
         s32 s[3] = {(s32)p[0], (s32)p[1], (s32)p[2]};
@@ -1183,12 +1231,18 @@ static void exec_entry(Entry e) {
     if (sExecCount >= need) {
         u8 c = (u8)sExecCmd;
         sExecCmd = -1;
+#ifndef ACWW_VITAGL_RENDER
         timing_before(c);
+#endif
         execute(c, sExecParams);
+#ifndef ACWW_VITAGL_RENDER
         timing_after(c);
+#endif
     } else {
+#ifndef ACWW_VITAGL_RENDER
         if (sExecCmd == 0x23 && sExecCount == 1) vertex_entry_first();
         else add_cycles(1);  // (a parameter)
+#endif
     }
 }
 
@@ -1339,11 +1393,61 @@ void gpu3d_write32_block(const uint32_t *v, uint32_t n) {
         if (sPackParamsLeft == 0 && dl_try(v, n, 0)) return;
         if (sPackParamsLeft > 0 && sPackParamsLeft == kParams[sPackCmds & 0xff] && dl_try(v, n, sPackCmds)) return;
     }
-#endif
+    uint32_t idx = 0;
+    if (!sFlushPending && sPipeN == 0 && sFifoN == 0 && sExecCmd < 0 && sPackParamsLeft == 0) {
+        while (idx < n && !sFlushPending) {
+            uint32_t pack = v[idx];
+            if (pack == 0) { idx++; continue; }
+            uint32_t p = pack;
+            uint32_t k = idx + 1;
+            int valid = 1;
+            while (p != 0) {
+                u8 c = (u8)(p & 0xffu);
+                int need = kParams[c];
+                if (need > 0) {
+                    if (k + (uint32_t)need > n) { valid = 0; break; }
+                    k += (uint32_t)need;
+                }
+                p >>= 8;
+            }
+            if (!valid) break;
+            p = pack;
+            k = idx + 1;
+            while (p != 0 && !sFlushPending) {
+                u8 c = (u8)(p & 0xffu);
+                int need = kParams[c];
+                if (need > 0) {
+                    execute(c, &v[k]);
+                    k += (uint32_t)need;
+                } else if (c) {
+                    u32 z = 0;
+                    execute(c, &z);
+                }
+                p >>= 8;
+            }
+            if (sFlushPending && p != 0) {
+                // Mid-word SWAP_BUFFERS: leave remaining packed commands in the FIFO for after swap
+                sPackCmds = p;
+                sPackLeft = 0;
+                for (uint32_t tp = p; tp != 0; tp >>= 8) sPackLeft++;
+                pack_advance();
+                idx = k;
+                break;
+            }
+            idx = k;
+        }
+    }
+    for (uint32_t i = idx; i < n; i++) {
+        gxfifo_write(v[i]);
+        drain();
+    }
+    return;
+#else
     for (uint32_t i = 0; i < n; i++) {
         gxfifo_write(v[i]);
         drain();
     }
+#endif
 }
 
 static u32 gxstat(void) {

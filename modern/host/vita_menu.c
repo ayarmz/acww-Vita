@@ -502,7 +502,6 @@ void vita_menu_input(uint32_t buttons, uint32_t newly_pressed, int lx, int ly) {
                 def.qol_tool_shake = cur.qol_tool_shake;
                 def.qol_nook_solo = cur.qol_nook_solo;
                 def.qol_museum_bulk = cur.qol_museum_bulk;
-                def.qol_no_resetti = cur.qol_no_resetti;
                 def.qol_bell_stack = cur.qol_bell_stack;
                 def.qol_monkeys = cur.qol_monkeys;
                 def.qol_pattern_alpha = cur.qol_pattern_alpha;
@@ -558,6 +557,15 @@ void vita_menu_input(uint32_t buttons, uint32_t newly_pressed, int lx, int ly) {
             vita_menu_close();
         }
     } else if (tab == TAB_DATETIME) {
+        const int on_title = is_on_title_screen();
+        if (!on_title) {
+            if (newly_pressed & SCE_CTRL_CROSS) {
+                vita_port_play_sfx(ACWW_SE_CANCEL);
+            } else if (newly_pressed & (SCE_CTRL_CIRCLE | SCE_CTRL_START)) {
+                vita_menu_close();
+            }
+            return;
+        }
         if (fire_dir == -2) dt_adjust_field(sel, -1);
         else if (fire_dir == 2) dt_adjust_field(sel, 1);
 
@@ -927,7 +935,8 @@ static float measure_text(float scale, const char *txt) {
     const char *p = txt;
     float w = 0.0f;
     if (g_acww_font_ready) {
-        const float fs = (scale * 9.0f) / (float)g_acww_cell_h;
+        float fs = (scale * 9.0f) / (float)g_acww_cell_h;
+        if (fs < 1.15f) fs = 1.0f;
         while (*p) {
             int gi = next_glyph(&p);
             if (gi < 0) break;
@@ -954,8 +963,13 @@ static void draw_text(float x, float y, float scale, uint8_t r, uint8_t g, uint8
     float cx = x;
 
     if (g_acww_font_ready) {
-        const float fs = (scale * 9.0f) / (float)g_acww_cell_h;
-        const float y_adj = y - fs * 1.5f;
+        float fs = (scale * 9.0f) / (float)g_acww_cell_h;
+        if (fs < 1.15f) fs = 1.0f;
+        float y_adj = y - fs * 1.5f;
+        if (fs == 1.0f) {
+            cx = (float)(int)(cx + 0.5f);
+            y_adj = (float)(int)(y_adj + 0.5f);
+        }
         while (*p && nq < 90) {
             int gi = next_glyph(&p);
             if (gi < 0) break;
@@ -1400,8 +1414,8 @@ void vita_menu_render(void) {
         }
         draw_text(px + 22.0f, py + ph - 49.0f, 1.45f, nr, ng, nb, 255, note);
         draw_text(px + 22.0f, py + ph - 26.0f, 1.4f, 62, 96, 52, 255,
-                  de ? "L/R: Tab wechseln   D-Pad: Wählen/Ändern   X: OK   O/Select: Schließen"
-                     : "L/R: Switch tab   D-Pad: Select/Change   X: OK   O/Select: Close");
+                  de ? "L/R: Tab   D-Pad: Wählen/Ändern   X: OK   O/Select: Schließen"
+                     : "L/R: Tab   D-Pad: Select/Change   X: OK   O/Select: Close");
     } else if (tab == TAB_QOL) {
         const float row_y0 = py + 56.0f;
         const float row_h = 30.0f;
@@ -1498,8 +1512,8 @@ void vita_menu_render(void) {
                        : "Dropped furniture stands outdoors in 3D (sit, lamps, B: pick up)";
             break;
         case QOL_ROW_SLING_SKY:
-            qnote = de ? "Beim Schuß mit der Schleuder zeigt die Kamera den Himmel, bis die Animation endet"
-                       : "Firing the slingshot shows the sky until the shot animation ends";
+            qnote = de ? "Schleuder zeigt beim Schuss den Himmel, bis die Animation endet"
+                       : "Slingshot shows the sky until the shot animation ends";
             break;
         case QOL_ROW_MUSEUM_HINT:
             qnote = de ? "Kleines Abzeichen: Gegenstand schon im Museum? (liest nur den Spielstand)"
@@ -1541,8 +1555,8 @@ void vita_menu_render(void) {
         }
         draw_text(px + 22.0f, py + ph - 49.0f, 1.45f, qr, qg, qb, 255, qnote);
         draw_text(px + 22.0f, py + ph - 26.0f, 1.4f, 62, 96, 52, 255,
-                  de ? "L/R: Tab wechseln   D-Pad: Wählen/Ändern   X: OK   O/Select: Schließen"
-                     : "L/R: Switch tab   D-Pad: Select/Change   X: OK   O/Select: Close");
+                  de ? "L/R: Tab   D-Pad: Wählen/Ändern   X: OK   O/Select: Schließen"
+                     : "L/R: Tab   D-Pad: Select/Change   X: OK   O/Select: Close");
     } else if (tab == TAB_LOOK) {
         static const uint8_t kTanRgb[8][3] = {
             { 252, 224, 192 },
@@ -1653,12 +1667,12 @@ void vita_menu_render(void) {
                          : "Available in-game only (not on Title Screen)");
         } else {
             draw_text(px + 22.0f, py + ph - 49.0f, 1.45f, 110, 96, 72, 255,
-                      de ? "X: Kleine Live-Leiste unten öffnen   D-Pad: Wählen/Ändern   100% Vanilla-.sav"
-                         : "X: Open compact live bar at bottom   D-Pad: Select/Change   100% vanilla .sav");
+                      de ? "X: Live-Leiste unten öffnen   D-Pad: Ändern   100% Vanilla-.sav"
+                         : "X: Open bottom live bar   D-Pad: Adjust   100% vanilla .sav");
         }
         draw_text(px + 22.0f, py + ph - 26.0f, 1.4f, 62, 96, 52, 255,
-                  de ? "L/R: Tab wechseln   D-Pad: Wählen/Ändern   X: Live-Leiste   O/Select: Schließen"
-                     : "L/R: Switch tab   D-Pad: Select/Change   X: Live Bar   O/Select: Close");
+                  de ? "L/R: Tab   D-Pad: Ändern   X: Live-Leiste   O/Select: Schließen"
+                     : "L/R: Tab   D-Pad: Adjust   X: Live Bar   O/Select: Close");
     } else if (tab == TAB_DATETIME) {
         static const char *kWdayDe[7] = { "So", "Mo", "Di", "Mi", "Do", "Fr", "Sa" };
         static const char *kWdayEn[7] = { "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" };
@@ -1706,7 +1720,7 @@ void vita_menu_render(void) {
         for (int i = 0; i < DT_ROW_COUNT; i++) {
             float ry = dy0 + (float)i * dh_row;
             int active = (i == sel);
-            int greyed = 0;
+            int greyed = !on_title;
             if (active) {
                 draw_round_rect(px + 14.0f, ry - 2.0f, pw - 28.0f, dh_row - 4.0f, 7.0f, 210, 234, 168, 255);
                 draw_cursor_arrow(px + 20.0f, ry + 8.5f, 52, 128, 48);
@@ -1760,24 +1774,27 @@ void vita_menu_render(void) {
             draw_text(px + 42.0f, ry + 7.5f, 1.85f, lr, lg, lb, 255, lbl);
             if (raw_val[0]) {
                 char vbuf[64];
-                if (active) snprintf(vbuf, sizeof(vbuf), "< %s >", raw_val);
+                if (active && on_title) snprintf(vbuf, sizeof(vbuf), "< %s >", raw_val);
                 else snprintf(vbuf, sizeof(vbuf), "%s", raw_val);
                 draw_text(px + 408.0f, ry + 7.5f, 1.85f, vr, vg, vb, 255, vbuf);
             }
         }
 
         if (!on_title) {
-            draw_text(px + 22.0f, py + ph - 49.0f, 1.45f, 190, 88, 24, 255,
-                      de ? "Hinweis: Vor 'Anwenden & Neustarten' ggf. im Spiel speichern."
-                         : "Note: Save your game first before 'Apply & Restart'.");
+            draw_text(px + 22.0f, py + ph - 49.0f, 1.45f, 190, 58, 24, 255,
+                      de ? "Nur im Titelbildschirm (erst im Spiel speichern & beenden)"
+                         : "Title Screen only (save & quit to Title Screen first)");
         } else {
             draw_text(px + 22.0f, py + ph - 49.0f, 1.45f, 110, 96, 72, 255,
                       de ? "Startet im Title Screen sauber neu (100% Vanilla-.sav)"
                          : "Cleanly restarts from Title Screen (100% vanilla .sav)");
         }
         draw_text(px + 22.0f, py + ph - 26.0f, 1.4f, 62, 96, 52, 255,
-                  de ? "L/R: Tab   D-Pad: Ändern   Viereck/Dreieck: Schnell   X: OK"
-                     : "L/R: Tab   D-Pad: Adjust   Square/Triangle: Fast   X: OK");
+                  !on_title
+                      ? (de ? "L/R: Tab   O/Select: Schließen"
+                            : "L/R: Tab   O/Select: Close")
+                      : (de ? "L/R: Tab   D-Pad: Ändern   Viereck/Dreieck: Schnell   X: OK"
+                            : "L/R: Tab   D-Pad: Adjust   Square/Triangle: Fast   X: OK"));
     }
 
     glEnable(GL_DEPTH_TEST);
