@@ -15,10 +15,13 @@
 
 #ifdef __vita__
 #include <psp2/io/fcntl.h>
+#include <psp2/io/stat.h>
 #include <psp2/apputil.h>
 #include <psp2/kernel/clib.h>
 #include <psp2/kernel/threadmgr.h>
 #include "nitro/fs.h"
+
+extern void vita_show_missing_rom_dialog(const char *msg);
 
 extern u32 data_021fea78;
 extern FSArc data_021fea94;
@@ -129,7 +132,18 @@ const char *gHostRomPath;
 void host_fatal(const char *msg) {
     char buf[256];
     snprintf(buf, sizeof buf, "host: fatal: %s (frame %llu)", msg, (unsigned long long)host_frame());
+#if defined(__vita__) && defined(ACWW_VITA_NO_BOOT_LOG)
+    {
+        SceUID fd = sceIoOpen("ux0:data/acww/boot.log", SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0777);
+        if (fd >= 0) {
+            sceIoWrite(fd, buf, (SceSize)strlen(buf));
+            sceIoWrite(fd, "\n", 1);
+            sceIoClose(fd);
+        }
+    }
+#else
     boot_log(buf);
+#endif
     extern void frontend_shutdown(void);
     frontend_shutdown();
     exit(2);
@@ -242,7 +256,23 @@ int main(int argc, char **argv) {
         else gHostRomPath = argv[i];
     }
 #ifdef __vita__
-    if (!gHostRomPath) gHostRomPath = "ux0:data/acww/rom.nds";
+    if (!gHostRomPath) {
+        static const char kPrimaryRom[] = "ux0:data/acww/acww.nds";
+        static const char kFallbackRom[] = "ux0:data/acww/rom.nds";
+        SceIoStat st;
+        if (sceIoGetstat(kPrimaryRom, &st) >= 0 && st.st_size >= 0x170) {
+            gHostRomPath = kPrimaryRom;
+        } else if (sceIoGetstat(kFallbackRom, &st) >= 0 && st.st_size >= 0x170) {
+            gHostRomPath = kFallbackRom;
+        } else {
+            vita_show_missing_rom_dialog(
+                "Animal Crossing: Wild World ROM not found!\n\n"
+                "Please place your ROM at:\n"
+                "ux0:data/acww/acww.nds\n\n"
+                "Supported: USA Rev 1 (ADME) or EUR/PAL (ADMP).");
+            return 1;
+        }
+    }
 #endif
     if (!gHostRomPath) { fprintf(stderr, "usage: %s [-v] <rom.nds>\n", argv[0]); return 1; }
     boot_log("[boot] main: HostOverlay_Init");

@@ -187,7 +187,23 @@ extern "C" PocketMenu *PocketMenu_Create() {
     return new PocketMenu;
 }
 
+#ifdef __vita__
+static u8 s_vita_peek_from_release = 0;
+static u8 s_vita_peek_closing = 0;
+
+static inline bool PocketMenu_IsVitaPeekHideState(u8 st) {
+    return (st >= 0x35 && st <= 0x39) ||
+           (st == 0x33 || st == 0x34) ||
+           (st == 0x2c || st == 0x30 || st == 0x32) ||
+           (st == 0x2f && s_vita_peek_from_release != 0);
+}
+#endif
+
 BOOL PocketMenu::onCreate() {
+#ifdef __vita__
+    s_vita_peek_from_release = 0;
+    s_vita_peek_closing = 0;
+#endif
     initPocketMenu();
     setTransitionState(0);
     setPhase(1);
@@ -197,6 +213,14 @@ BOOL PocketMenu::onCreate() {
 BOOL PocketMenu::onDelete() {
 #ifdef __vita__
     vita_port_set_museum_hint(0);
+    MenuTabBar *tabBar = (MenuTabBar *)(ProcBase_GetParent(this));
+    const bool keepHideUntilTabBarDelete =
+        (s_vita_peek_closing != 0 && tabBar != NULL && tabBar->curTab == 7 && tabBar->saveState == 0);
+    s_vita_peek_from_release = 0;
+    s_vita_peek_closing = 0;
+    if (!keepHideUntilTabBarDelete) {
+        vita_port_set_sub_peek_hide(0);
+    }
 #endif
     ((MenuTabBar *)(ProcBase_GetParent(this)))->onTabMenuClosed();
     releaseResources();
@@ -312,12 +336,31 @@ void PocketMenu::runMainState() {
 
 BOOL PocketMenu::execMain() {
     if (handleTabSwitch()) {
+#ifdef __vita__
+        if (!s_vita_peek_closing) {
+            s_vita_peek_from_release = 0;
+            vita_port_set_sub_peek_hide(0);
+        }
+#endif
         return TRUE;
     }
     preInputUpdate();
     runMainState();
     postInputUpdate();
 #ifdef __vita__
+    {
+        const u8 st = mainState;
+        if (st == 0x2c || st == 0x30 || st == 0x32) {
+            s_vita_peek_from_release = 1;
+        } else if (st != 0x2f) {
+            s_vita_peek_from_release = 0;
+        }
+        if (st == 0x20 || st == 0x00 || st == 0x0a) {
+            s_vita_peek_closing = 0;
+        }
+        const int hide = (s_vita_peek_closing || PocketMenu_IsVitaPeekHideState(st)) ? 1 : 0;
+        vita_port_set_sub_peek_hide(hide);
+    }
     {
         u16 it = 0xfff1;
         if (handKind == 2) {
@@ -389,6 +432,11 @@ BOOL PocketMenu::requestTab(s32 a) {
     void *o = ProcBase_GetParent(this);
     if (a != -1) {
         if (a != 0) {
+#ifdef __vita__
+            if (a == 7 && PocketMenu_IsVitaPeekHideState(mainState)) {
+                s_vita_peek_closing = 1;
+            }
+#endif
             ((MenuTabBar *)(o))->selectTab((u8)a);
             transitionState = 5;
             setPhase(1);
@@ -1749,6 +1797,9 @@ extern "C" void PocketMenu_ShowMessage(PocketMenu *s, u32 a, u32 b, u32 c)
 
 extern "C" void PocketMenu_StartRemoveBlink(PocketMenu *s)
 {
+#ifdef __vita__
+    s_vita_peek_from_release = 1;
+#endif
     s->removeBlinkTimer = 0xe;
     s->setMainState(0x32);
 }

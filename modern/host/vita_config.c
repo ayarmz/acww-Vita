@@ -120,6 +120,7 @@ void vita_config_load(void) {
     VitaConfig cfg;
     vita_config_defaults(&cfg);
     int has_ds_lang = 0;
+    int has_menu_lang = 0;
 
     SceUID fd = sceIoOpen(VITA_CONFIG_PATH, SCE_O_RDONLY, 0);
     if (fd >= 0) {
@@ -147,7 +148,7 @@ void vita_config_load(void) {
                         else if (strcmp(k, "interp_60fps") == 0) cfg.interp_60fps = val;
                         else if (strcmp(k, "msaa_mode") == 0) cfg.msaa_mode = val;
                         else if (strcmp(k, "show_fps") == 0) cfg.show_fps = val;
-                        else if (strcmp(k, "menu_lang") == 0) cfg.menu_lang = val;
+                        else if (strcmp(k, "menu_lang") == 0) { cfg.menu_lang = val; has_menu_lang = 1; }
                         else if (strcmp(k, "ds_firmware_lang") == 0) { cfg.ds_firmware_lang = val; has_ds_lang = 1; }
                         else if (strcmp(k, "design_enhancements") == 0) cfg.design_enhancements = val;
                         else if (strcmp(k, "phone_look_changer") == 0) cfg.phone_look_changer = val;
@@ -169,25 +170,31 @@ void vita_config_load(void) {
             }
         }
     }
-    int first_run_lang = 0;
-    if (!has_ds_lang) {
-        // First start: derive DS language from Vita system language.
+    int first_run_save = 0;
+    if (!has_ds_lang || !has_menu_lang) {
+        // First start: derive DS language and menu language from Vita system language.
         int sys = -1;
-        int lang = 1;
-        if (sceAppUtilSystemParamGetInt(SCE_SYSTEM_PARAM_ID_LANG, &sys) >= 0) {
-            switch (sys) {
-            case SCE_SYSTEM_PARAM_LANG_GERMAN: lang = 3; break;
-            case SCE_SYSTEM_PARAM_LANG_FRENCH: lang = 2; break;
-            case SCE_SYSTEM_PARAM_LANG_ITALIAN: lang = 4; break;
-            case SCE_SYSTEM_PARAM_LANG_SPANISH: lang = 5; break;
-            default: lang = 1; break;
+        int sys_ok = (sceAppUtilSystemParamGetInt(SCE_SYSTEM_PARAM_ID_LANG, &sys) >= 0);
+        if (!has_ds_lang) {
+            int lang = 1;
+            if (sys_ok) {
+                switch (sys) {
+                case SCE_SYSTEM_PARAM_LANG_GERMAN: lang = 3; break;
+                case SCE_SYSTEM_PARAM_LANG_FRENCH: lang = 2; break;
+                case SCE_SYSTEM_PARAM_LANG_ITALIAN: lang = 4; break;
+                case SCE_SYSTEM_PARAM_LANG_SPANISH: lang = 5; break;
+                default: lang = 1; break;
+                }
             }
+            cfg.ds_firmware_lang = lang;
         }
-        cfg.ds_firmware_lang = lang;
-        first_run_lang = 1;
+        if (!has_menu_lang) {
+            cfg.menu_lang = (sys_ok && sys == SCE_SYSTEM_PARAM_LANG_GERMAN) ? 0 : 1;
+        }
+        first_run_save = 1;
     }
     vita_config_set(&cfg);
-    if (first_run_lang) vita_config_save();
+    if (first_run_save) vita_config_save();
     if (__atomic_load_n(&g_boot_ds_lang, __ATOMIC_ACQUIRE) < 0) {
         VitaConfig cur;
         vita_config_get(&cur);

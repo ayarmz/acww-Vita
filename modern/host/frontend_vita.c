@@ -221,6 +221,7 @@ static void vgl_2d_init(void) {
     }
 }
 
+#ifdef ACWW_VITA_PERF_LOG
 uint64_t g_vita_perf_snd7_ns = 0;
 uint64_t g_vita_perf_vram_ns = 0;
 uint64_t g_vita_perf_gpu2d_ns = 0;
@@ -230,6 +231,7 @@ uint64_t g_vita_perf_geom3d_ns = 0;
 uint64_t g_vita_perf_geom_blk_ns = 0;
 uint64_t g_vita_perf_geom_reg_ns = 0;
 uint64_t g_vita_perf_geom_frm_ns = 0;
+#endif
 
 // 4:3 centered 2D HUD rect over the 16:9 960x544 3D picture (256/340 * 960 = 722.8 -> 724 px centered)
 #define VITA_HUD_X 118
@@ -506,6 +508,14 @@ static void vita_compute_layout(VitaDisplayMode mode, int main_screen, int sub_s
 
     // VITA_DISP_SINGLE_512 / VITA_DISP_SINGLE_724
     if (sub_screen == 1) {
+        if (vita_port_get_sub_peek_hide()) {
+            out->show_sub = 0;
+            out->dim_bg = 0;
+            out->inv_overlay = 0;
+            out->skip_top2d = 0;
+            out->touch_r = full_43;
+            return;
+        }
         if (mode == VITA_DISP_SINGLE_512) {
             // Centered 4:3 overlay (600x450, ~17% larger than 512x384)
             out->sub_r = (VitaRect){ 180.0f, 47.0f, 600.0f, 450.0f };
@@ -617,9 +627,11 @@ static SceUID g_render_sem_done = -1;
 static volatile int g_render_running = 0;
 static volatile int g_render_in_flight = 0;
 static VitaRenderJob g_render_job;
+#ifdef ACWW_VITA_PERF_LOG
 static uint64_t g_render_acc_3d_ns = 0;
 static uint64_t g_render_acc_blit_ns = 0;
 static uint64_t g_render_acc_swap_ns = 0;
+#endif
 
 void vita_render_wait(void) {
     if (!g_render_in_flight) return;
@@ -659,7 +671,9 @@ static int vita_render_thread(SceSize args, void *argp) {
             s_prev_skip_top2d = lay->skip_top2d ? 1 : 0;
         }
 
+#ifdef ACWW_VITA_PERF_LOG
         uint64_t t0 = host_plat_time_ns();
+#endif
         uint32_t eff_mode = 0u, eff_f = 0u;
         uint32_t brd_mode = 0u, brd_f = 0u;
         uint32_t sub_mode = 0u, sub_f = 0u;
@@ -693,14 +707,20 @@ static int vita_render_thread(SceSize args, void *argp) {
                     s_prev_inv_overlay = 0;
                     glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
                     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+#ifdef ACWW_VITA_PERF_LOG
                     uint64_t t1 = host_plat_time_ns();
+#endif
                     vita_menu_render();
+#ifdef ACWW_VITA_PERF_LOG
                     uint64_t t2 = host_plat_time_ns();
+#endif
                     gpu3d_vitagl_swap();
+#ifdef ACWW_VITA_PERF_LOG
                     uint64_t t3 = host_plat_time_ns();
                     __atomic_fetch_add(&g_render_acc_3d_ns, t1 - t0, __ATOMIC_RELAXED);
                     __atomic_fetch_add(&g_render_acc_blit_ns, t2 - t1, __ATOMIC_RELAXED);
                     __atomic_fetch_add(&g_render_acc_swap_ns, t3 - t2, __ATOMIC_RELAXED);
+#endif
                     sceKernelSignalSema(g_render_sem_done, 1);
                     continue;
                 }
@@ -716,14 +736,20 @@ static int vita_render_thread(SceSize args, void *argp) {
             s_prev_inv_overlay = 0;
             glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
             glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+#ifdef ACWW_VITA_PERF_LOG
             uint64_t t1 = host_plat_time_ns();
+#endif
             vita_menu_render();
+#ifdef ACWW_VITA_PERF_LOG
             uint64_t t2 = host_plat_time_ns();
+#endif
             gpu3d_vitagl_swap();
+#ifdef ACWW_VITA_PERF_LOG
             uint64_t t3 = host_plat_time_ns();
             __atomic_fetch_add(&g_render_acc_3d_ns, t1 - t0, __ATOMIC_RELAXED);
             __atomic_fetch_add(&g_render_acc_blit_ns, t2 - t1, __ATOMIC_RELAXED);
             __atomic_fetch_add(&g_render_acc_swap_ns, t3 - t2, __ATOMIC_RELAXED);
+#endif
             sceKernelSignalSema(g_render_sem_done, 1);
             continue;
         }
@@ -738,14 +764,20 @@ static int vita_render_thread(SceSize args, void *argp) {
             const float c = eff_mode == 1u ? 1.0f : 0.0f;
             glClearColor(c, c, c, 1.0f);
             glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+#ifdef ACWW_VITA_PERF_LOG
             uint64_t t1 = host_plat_time_ns();
+#endif
             vita_menu_render();
+#ifdef ACWW_VITA_PERF_LOG
             uint64_t t2 = host_plat_time_ns();
+#endif
             gpu3d_vitagl_swap();
+#ifdef ACWW_VITA_PERF_LOG
             uint64_t t3 = host_plat_time_ns();
             __atomic_fetch_add(&g_render_acc_3d_ns, t1 - t0, __ATOMIC_RELAXED);
             __atomic_fetch_add(&g_render_acc_blit_ns, t2 - t1, __ATOMIC_RELAXED);
             __atomic_fetch_add(&g_render_acc_swap_ns, t3 - t2, __ATOMIC_RELAXED);
+#endif
             sceKernelSignalSema(g_render_sem_done, 1);
             continue;
         }
@@ -809,7 +841,9 @@ static int vita_render_thread(SceSize args, void *argp) {
                 glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
             }
         }
+#ifdef ACWW_VITA_PERF_LOG
         uint64_t t1 = host_plat_time_ns();
+#endif
 
         // 2D layers: Engine A (main_screen) + optional dim + Engine B (sub_screen)
         const uint32_t c0 = job.main_px[0];
@@ -1161,15 +1195,17 @@ static int vita_render_thread(SceSize args, void *argp) {
             s_iris_active = 0;
         }
         vita_menu_render();
+#ifdef ACWW_VITA_PERF_LOG
         uint64_t t2 = host_plat_time_ns();
+#endif
 
         gpu3d_vitagl_swap();
+#ifdef ACWW_VITA_PERF_LOG
         uint64_t t3 = host_plat_time_ns();
 
         __atomic_fetch_add(&g_render_acc_3d_ns, t1 - t0, __ATOMIC_RELAXED);
         __atomic_fetch_add(&g_render_acc_blit_ns, t2 - t1, __ATOMIC_RELAXED);
         __atomic_fetch_add(&g_render_acc_swap_ns, t3 - t2, __ATOMIC_RELAXED);
-#ifdef ACWW_VITA_PERF_LOG
         vita_perf_add_render((uint32_t)((t1 - t0) / 1000ULL),
                              (uint32_t)((t2 - t1) / 1000ULL),
                              (uint32_t)((t3 - t2) / 1000ULL));
@@ -1832,9 +1868,13 @@ void frontend_backend_frame(AcwwShm *shm) {
 #ifdef ACWW_VITAGL_RENDER
     if (g_vgl_active && g_render_thread >= 0) {
         if (g_render_in_flight) {
+#ifdef ACWW_VITA_PERF_LOG
             uint64_t tw0 = host_plat_time_ns();
             vita_render_wait();
             g_vita_perf_waitgl_ns += (host_plat_time_ns() - tw0);
+#else
+            vita_render_wait();
+#endif
         }
 
         if (transition) {

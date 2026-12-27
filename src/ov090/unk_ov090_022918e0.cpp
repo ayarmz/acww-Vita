@@ -33,6 +33,9 @@
 #include "proto/main/unk_0209eb94.h"
 #include "proto/main/unk_020b7d84.h"
 #include "proto/ov090/unk_ov090_022918e0.h"
+#ifdef __vita__
+#include "../../modern/host/vita_port.h"
+#endif
 
 extern "C" {
 
@@ -104,6 +107,9 @@ BOOL MenuTabBar::onCreate() {
 }
 
 BOOL MenuTabBar::onDelete() {
+#ifdef __vita__
+    vita_port_set_sub_peek_hide(0);
+#endif
     MenuScreen_Reset();
     releaseResources();
     Snd_EndMenuDuck();

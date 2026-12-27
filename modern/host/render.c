@@ -580,7 +580,7 @@ void render_frame(void) {
         else melon_3d_lines(s3d);
 #endif
     }
-#ifdef __vita__
+#if defined(__vita__) && defined(ACWW_VITA_PERF_LOG)
 extern uint64_t host_plat_time_ns(void);
 extern uint64_t g_vita_perf_vram_ns;
 extern uint64_t g_vita_perf_gpu2d_ns;
@@ -594,19 +594,28 @@ extern uint64_t g_vita_perf_geom_frm_ns;
     if (sGpu2d || sGpu3d) {
 #ifdef ACWW_VITAGL_RENDER
         extern void vita_render_wait(void);
+#ifdef ACWW_VITA_PERF_LOG
         uint64_t _tgl0 = host_plat_time_ns();
         vita_render_wait();
         g_vita_perf_waitgl_ns += (host_plat_time_ns() - _tgl0);
+#else
+        vita_render_wait();
+#endif
 #endif
         extern void gpu2d_vita_wait(void);
         extern uint16_t gpu2d_vita_inflight_bank_mask(void);
         extern void host_vram_flush_masked(u16 skip_bank_mask);
+#ifdef ACWW_VITA_PERF_LOG
         uint64_t _tw0 = host_plat_time_ns();
         gpu2d_vita_wait();
         uint64_t _tv0 = host_plat_time_ns();
         g_vita_perf_wait2d_ns += (_tv0 - _tw0);
         host_vram_flush_masked(gpu2d_vita_inflight_bank_mask());
         g_vita_perf_vram_ns += (host_plat_time_ns() - _tv0);
+#else
+        gpu2d_vita_wait();
+        host_vram_flush_masked(gpu2d_vita_inflight_bank_mask());
+#endif
     }
 #else
     if (sGpu2d || sGpu3d) host_vram_flush();
@@ -623,7 +632,7 @@ extern uint64_t g_vita_perf_geom_frm_ns;
         in.hblankContext = 0;
         in.defer3d = sGpuDisplay;
         in.gpu = sGpu2dMode;
-#ifdef __vita__
+#if defined(__vita__) && defined(ACWW_VITA_PERF_LOG)
         uint64_t _t20 = host_plat_time_ns();
         gpu2d_render_frame(&in);
         g_vita_perf_gpu2d_ns += (host_plat_time_ns() - _t20);
@@ -638,7 +647,7 @@ extern uint64_t g_vita_perf_geom_frm_ns;
             if (sGpu2dMode == 2 && !sSelftest) render_check_gpu2d();
         }
     }
-#ifdef __vita__
+#if defined(__vita__) && defined(ACWW_VITA_PERF_LOG)
     if (sGpu3d) {
         uint64_t _t30 = host_plat_time_ns();
         gpu3d_run_frame();

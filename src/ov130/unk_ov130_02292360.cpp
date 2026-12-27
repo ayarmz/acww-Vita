@@ -19,6 +19,14 @@
 #ifdef __vita__
 extern "C" int Port_LangEur(void);
 extern "C" void host_boot_log(const char *msg);
+static BOOL NumberPad_HasTile(const u16 *screen, u32 tile) {
+    for (u32 i = 0; i < 32u * 32u; i++) {
+        if ((screen[i] & 0x3ffu) == tile) {
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
 static u32 NumberPad_MeasureLabelWidth(const u16 *screen, u32 startTile, u32 fallbackWidth) {
     for (u32 row = 0; row < 31; row++) {
         for (u32 col = 0; col < 32; col++) {
@@ -211,8 +219,11 @@ void NumberPad::loadBg() {
     }
 #ifdef __vita__
     if (Port_LangEur()) {
-        u32 detected = NumberPad_MeasureLabelWidth(keyScreen, a, b);
-        b = detected;
+        if (!NumberPad_HasTile(keyScreen, a) && NumberPad_HasTile(keyScreen, 0x14c)) {
+            a = 0x14c;
+            b = 6;
+        }
+        b = NumberPad_MeasureLabelWidth(keyScreen, a, b);
     }
 #endif
     o->createLabel(keyLayer, a, b, 0xf, 0, 0);

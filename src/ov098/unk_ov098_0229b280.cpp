@@ -389,7 +389,11 @@ void PocketMenu::mainAct33() {
 
 void PocketMenu::mainAct34() {
     if (BottleThrow_IsActive(Shared_PocketMenu_GetPlayerSlot()) == 0) {
+#ifdef __vita__
+        requestTab(7);
+#else
         PocketMenu_ReturnToIdle(this);
+#endif
     }
 }
 
@@ -453,7 +457,11 @@ void PocketMenu::mainAct39() {
     errorMessage.updatePromptBalloon();
     if (PlayerActor_IsInAction(6, 4) == 0) {
         errorMessage.undim();
+#ifdef __vita__
+        requestTab(7);
+#else
         PocketMenu_ReturnToIdle(this);
+#endif
     }
 }
 

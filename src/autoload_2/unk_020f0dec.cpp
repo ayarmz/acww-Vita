@@ -61,6 +61,7 @@ void *NNS_SndArcGetFileAddress(u32 idx);
 u32 NNS_SndArcGetFileSize(u32 idx);
 s32 NNS_SndArcReadFile(u32 idx, void *buf, u32 len, u32 offset);
 BOOL NNS_SndArcLoadSeqArc(u32 id, void *heap);
+BOOL NNS_SndArcLoadBank(u32 id, void *heap);
 BOOL FS_SeekFile(FSFile *file, s32 pos, u32 origin);
 s32 FS_ReadFile(FSFile *file, void *dst, s32 len);
 u8 gVitaVoiceReady = 0;
@@ -511,6 +512,13 @@ void SndMgr::init(void *heap, u32 size, const char *arcPath) {
         vita_detect_eur_voices(symb, symbSz);
         vita_probe_eur_sdat(symb, symbSz);
         if (symb) free(symb);
+        if (gVitaVoiceReady) {
+            for (int k = 0; k < 3; k++) {
+                if (!vita_group_has_bank(0, gVitaVoiceBank[k])) {
+                    NNS_SndArcLoadBank(gVitaVoiceBank[k], Snd_GetHeap());
+                }
+            }
+        }
     }
 #endif
     host_boot_log("[boot] SndMgr: Snd_LoadGroup(0)");

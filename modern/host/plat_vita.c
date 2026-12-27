@@ -2,16 +2,24 @@
 #ifdef __vita__
 
 #include <malloc.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
+#include <psp2/apputil.h>
+#include <psp2/common_dialog.h>
 #include <psp2/io/stat.h>
 #include <psp2/kernel/processmgr.h>
 #include <psp2/kernel/sysmem.h>
 #include <psp2/kernel/threadmgr.h>
+#include <psp2/message_dialog.h>
 #include <psp2/power.h>
 #include <psp2/rtc.h>
+
+#ifdef ACWW_VITAGL_RENDER
+#include <vitaGL.h>
+#endif
 
 #include "plat.h"
 #include "vita_config.h"
@@ -178,6 +186,70 @@ int host_plat_localtime(struct tm *out) {
 
 void host_plat_restart(char **argv) {
     (void)argv;
+    sceKernelExitProcess(0);
+}
+
+void vita_show_missing_rom_dialog(const char *msg) {
+    if (!msg) msg = "ROM not found:\nux0:data/acww/acww.nds\n\nSupported: USA (ADME) or EUR/PAL (ADMP).";
+    extern void host_boot_log(const char *msg);
+    host_boot_log("[boot] missing ROM: showing dialog");
+#ifdef ACWW_VITAGL_RENDER
+    // Reserve 100% of the CommonDialog memory partition (0x8c6000 = MEM_CDLG_MAX) so vitaGL
+    // does not allocate USER_CDIALOG_RW and keeps vgl_has_cdlg_support = 1 for sceCommonDialogUpdate().
+    // Also leave RAM/CDRAM/PHYCONT headroom for SceCommonDialog.
+    if (vglInitWithCustomThreshold(0x200000, 960, 544,
+                                   64 * 1024 * 1024, 16 * 1024 * 1024, 8 * 1024 * 1024,
+                                   0x8c6000, SCE_GXM_MULTISAMPLE_NONE)) {
+        glViewport(0, 0, 960, 544);
+        glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+        for (int i = 0; i < 2; i++) {
+            glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+            vglSwapBuffers(GL_FALSE);
+        }
+
+        SceCommonDialogConfigParam cd_cfg;
+        sceCommonDialogConfigParamInit(&cd_cfg);
+        int sys_lang = SCE_SYSTEM_PARAM_LANG_ENGLISH_US;
+        int sys_enter = SCE_SYSTEM_PARAM_ENTER_BUTTON_CROSS;
+        sceAppUtilSystemParamGetInt(SCE_SYSTEM_PARAM_ID_LANG, &sys_lang);
+        sceAppUtilSystemParamGetInt(SCE_SYSTEM_PARAM_ID_ENTER_BUTTON, &sys_enter);
+        cd_cfg.language = (SceSystemParamLang)sys_lang;
+        cd_cfg.enterButtonAssign = (SceSystemParamEnterButtonAssign)sys_enter;
+        int cfg_ret = sceCommonDialogSetConfigParam(&cd_cfg);
+
+        SceMsgDialogParam param;
+        sceMsgDialogParamInit(&param);
+        param.mode = SCE_MSG_DIALOG_MODE_USER_MSG;
+        SceMsgDialogUserMessageParam msg_param;
+        memset(&msg_param, 0, sizeof(msg_param));
+        msg_param.buttonType = SCE_MSG_DIALOG_BUTTON_TYPE_OK;
+        msg_param.msg = (const SceChar8 *)msg;
+        param.userMsgParam = &msg_param;
+
+        int dlg_ret = sceMsgDialogInit(&param);
+        {
+            char lbuf[128];
+            snprintf(lbuf, sizeof(lbuf), "[boot] missing ROM dialog: cfg=%#x init=%#x",
+                     (unsigned)cfg_ret, (unsigned)dlg_ret);
+            host_boot_log(lbuf);
+        }
+        if (dlg_ret >= 0) {
+            for (;;) {
+                glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+                vglSwapBuffers(GL_TRUE);
+                SceCommonDialogStatus st = sceMsgDialogGetStatus();
+                if (st == SCE_COMMON_DIALOG_STATUS_FINISHED ||
+                    st == SCE_COMMON_DIALOG_STATUS_NONE) {
+                    break;
+                }
+            }
+            sceMsgDialogTerm();
+            glClear(GL_COLOR_BUFFER_BIT);
+            vglSwapBuffers(GL_FALSE);
+        }
+    }
+#endif
+    sceKernelDelayThread(100000);
     sceKernelExitProcess(0);
 }
 

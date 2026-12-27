@@ -57,6 +57,8 @@ void vita_port_set_sling_sky(int on);
 int vita_port_get_sling_sky(void);
 void vita_port_set_museum_hint(int state);
 int vita_port_get_museum_hint(void);
+void vita_port_set_sub_peek_hide(int hide);
+int vita_port_get_sub_peek_hide(void);
 
 void vita_port_update_game_state(uint8_t scene_id, uint8_t is_outdoor, uint8_t camera_mode,
                                  uint8_t menu_open, uint8_t talk_active, uint8_t main_on_top,

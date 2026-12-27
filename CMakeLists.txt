@@ -13,7 +13,7 @@ project(acww_vita C CXX ASM)
 set(VITA_APP_NAME "Animal Crossing: Wild World")
 set(VITA_TITLEID  "ACWW00001")
 set(VITA_DATA_DIR "acww")
-set(VITA_VERSION  "00.10")
+set(VITA_VERSION  "00.90")
 
 if(DEFINED ENV{VITASDK})
   set(_vitasdk_dir "$ENV{VITASDK}")
@@ -54,10 +54,18 @@ add_compile_definitions(
   VITA_TITLEID_STR=\"${VITA_TITLEID}\"
   VITA_DATA_DIR_STR=\"${VITA_DATA_DIR}\"
   VITA_APP_NAME_STR=\"${VITA_APP_NAME}\"
-  # async snd7 thread + lightweight Vita perf logger (RAM ring buffer -> ux0:data/acww/perf.log)
-  ACWW_VITA_PERF_LOG=1
+  # async snd7 thread
   VITA_SND7_THREAD=1
 )
+
+option(ACWW_VITA_PERF_LOG "Enable Vita performance logger (ux0:data/acww/perf.log)" OFF)
+option(ACWW_VITA_BOOT_LOG "Enable Vita boot logger (ux0:data/acww/boot.log)" ON)
+if(ACWW_VITA_PERF_LOG)
+  add_compile_definitions(ACWW_VITA_PERF_LOG=1)
+endif()
+if(NOT ACWW_VITA_BOOT_LOG)
+  add_compile_definitions(ACWW_VITA_NO_BOOT_LOG=1)
+endif()
 
 add_compile_options(
   -mcpu=cortex-a9
@@ -258,6 +266,7 @@ target_link_libraries(${PROJECT_NAME} PRIVATE
   ScePower_stub
   SceIofilemgr_stub
   SceAppUtil_stub
+  SceCommonDialog_stub
   m
 )
 
@@ -288,7 +297,9 @@ vita_create_vpk(${PROJECT_NAME}.vpk ${VITA_TITLEID} eboot.bin
   VERSION ${VITA_VERSION}
   NAME ${VITA_APP_NAME}
   FILE sce_sys/icon0.png sce_sys/icon0.png
+  FILE sce_sys/pic0.png sce_sys/pic0.png
   FILE sce_sys/livearea/contents/bg.png sce_sys/livearea/contents/bg.png
+  FILE sce_sys/livearea/contents/frame1.png sce_sys/livearea/contents/frame1.png
   FILE sce_sys/livearea/contents/startup.png sce_sys/livearea/contents/startup.png
   FILE sce_sys/livearea/contents/template.xml sce_sys/livearea/contents/template.xml
 )

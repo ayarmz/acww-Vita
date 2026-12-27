@@ -199,18 +199,45 @@ static void try_init_dual_lang(void) {
     sLangMode = 2;
 }
 
+extern void vita_show_missing_rom_dialog(const char *msg);
+
 void card_init(const char *path) {
     sRomPath = path;
     sRomFd = sceIoOpen(path, SCE_O_RDONLY, 0);
-    if (sRomFd < 0) host_fatal("cannot open ROM file");
+    if (sRomFd < 0) {
+        vita_show_missing_rom_dialog(
+            "Could not open ROM file!\n\n"
+            "Please place a valid ROM at:\n"
+            "ux0:data/acww/acww.nds\n\n"
+            "Supported: USA Rev 1 (ADME) or EUR/PAL (ADMP).");
+        host_fatal("cannot open ROM file");
+    }
     SceIoStat st;
-    if (sceIoGetstat(path, &st) < 0) host_fatal("cannot stat ROM file");
-    if (st.st_size < 0x170) host_fatal("the ROM file is empty or too small");
+    if (sceIoGetstat(path, &st) < 0) {
+        vita_show_missing_rom_dialog(
+            "Could not read ROM file info!\n\n"
+            "Please check:\n"
+            "ux0:data/acww/acww.nds");
+        host_fatal("cannot stat ROM file");
+    }
+    if (st.st_size < 0x170) {
+        vita_show_missing_rom_dialog(
+            "ROM file is empty or too small!\n\n"
+            "Please place a valid ROM at:\n"
+            "ux0:data/acww/acww.nds\n\n"
+            "Supported: USA Rev 1 (ADME) or EUR/PAL (ADMP).");
+        host_fatal("the ROM file is empty or too small");
+    }
     if (st.st_size > 0xffffffffLL) host_fatal("the ROM file is larger than 4 GB");
     sRomSize = (u32)st.st_size;
 
-    if (sce_pread_all(sRomFd, sRomHeader, sizeof(sRomHeader), 0) != sizeof(sRomHeader))
+    if (sce_pread_all(sRomFd, sRomHeader, sizeof(sRomHeader), 0) != sizeof(sRomHeader)) {
+        vita_show_missing_rom_dialog(
+            "Could not read ROM header!\n\n"
+            "Please check or re-copy:\n"
+            "ux0:data/acww/acww.nds");
         host_fatal("cannot read ROM header");
+    }
 
     u32 fnt = rd_le32(sRomHeader + 0x40), fnt_size = rd_le32(sRomHeader + 0x44);
     u32 fat = rd_le32(sRomHeader + 0x48), fat_size = rd_le32(sRomHeader + 0x4c);

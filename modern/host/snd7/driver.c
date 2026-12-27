@@ -20,7 +20,9 @@
 #include "../frontend.h"
 #include "../plat.h"
 
+#ifdef ACWW_VITA_PERF_LOG
 uint64_t g_vita_snd7_mix_ns = 0;
+#endif
 uint32_t g_vita_snd7_frames = 0;
 uint32_t g_vita_snd7_ticks = 0;
 uint32_t g_vita_snd7_alarms = 0;
@@ -489,8 +491,12 @@ static int vita_snd7_thread(SceSize args, void *argp) {
             for (int i = 0; i < n && sMsgCount < 64; i++) sMsg[sMsgCount++] = sInbox[i];
             sInboxCount = 0;
             unlock();
+#ifdef ACWW_VITA_PERF_LOG
             uint64_t mixed_ns = 0;
 #define VITA_MIX_TO(at) do { uint64_t m_ = host_plat_time_ns(); spu_mix_until(at); mixed_ns += host_plat_time_ns() - m_; } while (0)
+#else
+#define VITA_MIX_TO(at) spu_mix_until(at)
+#endif
             if (n) {
                 VITA_MIX_TO(sClock);
                 snd7_pass(FALSE, sClock);
@@ -510,7 +516,9 @@ static int vita_snd7_thread(SceSize args, void *argp) {
             VITA_MIX_TO(end);
 #undef VITA_MIX_TO
             sClock = end;
+#ifdef ACWW_VITA_PERF_LOG
             __atomic_fetch_add(&g_vita_snd7_mix_ns, mixed_ns, __ATOMIC_RELAXED);
+#endif
             __atomic_fetch_add(&g_vita_snd7_frames, SND7_CHUNK, __ATOMIC_RELAXED);
         }
         sceKernelDelayThread(2000);
@@ -648,7 +656,9 @@ void snd7_run(u64 now) {
 #else
 #ifdef __vita__
     static u64 sPrevNow = 0;
+#ifdef ACWW_VITA_PERF_LOG
     uint64_t t0 = host_plat_time_ns();
+#endif
 #endif
     while (!sTimerStopped && sNextTick <= now) {
         alarms_run(sNextTick);
@@ -662,7 +672,9 @@ void snd7_run(u64 now) {
     alarms_run(now);
     spu_mix_until(now);
 #ifdef __vita__
+#ifdef ACWW_VITA_PERF_LOG
     __atomic_fetch_add(&g_vita_snd7_mix_ns, host_plat_time_ns() - t0, __ATOMIC_RELAXED);
+#endif
     if (now > sPrevNow) {
         __atomic_fetch_add(&g_vita_snd7_frames, (u32)(((now - sPrevNow) * 24000ULL) / 16756991ULL), __ATOMIC_RELAXED);
         sPrevNow = now;

@@ -183,6 +183,7 @@ int vita_port_get_sky_peek(void) {
 
 static volatile int g_sling_sky = 0;
 static volatile int g_museum_hint = 0;
+static volatile int g_sub_peek_hide = 0;
 
 void vita_port_set_sling_sky(int on) {
     __atomic_store_n(&g_sling_sky, on ? 1 : 0, __ATOMIC_RELAXED);
@@ -198,6 +199,14 @@ void vita_port_set_museum_hint(int state) {
 
 int vita_port_get_museum_hint(void) {
     return __atomic_load_n(&g_museum_hint, __ATOMIC_RELAXED);
+}
+
+void vita_port_set_sub_peek_hide(int hide) {
+    __atomic_store_n(&g_sub_peek_hide, hide ? 1 : 0, __ATOMIC_RELAXED);
+}
+
+int vita_port_get_sub_peek_hide(void) {
+    return __atomic_load_n(&g_sub_peek_hide, __ATOMIC_RELAXED);
 }
 
 void vita_port_update_game_state(uint8_t scene_id, uint8_t is_outdoor, uint8_t camera_mode,

@@ -38,6 +38,9 @@
 #include "proto/ov090/unk_ov090_022918e0.h"
 #include "proto/ov095/unk_02292360.h"
 #include "proto/ov111/unk_02296840.h"
+#ifdef __vita__
+#include "../../modern/host/vita_port.h"
+#endif
 
 enum Unk_ov111_022970cc_Status { UNK_OV111_ST_0 = 0, UNK_OV111_ST_1 = 1, UNK_OV111_ST_2 = 2, UNK_OV111_ST_3 = 3 };
 
@@ -239,6 +242,9 @@ BOOL ChatMenu::onCreate() {
 }
 
 BOOL ChatMenu::onDelete() {
+#ifdef __vita__
+    vita_port_set_sub_peek_hide(0);
+#endif
     ((MenuTabBar *)ProcBase_GetParent(this))->onTabMenuClosed();
     ChatMenu_Exit(this);
     return TRUE;
@@ -300,11 +306,17 @@ void ChatMenu::runMainState() {
 
 BOOL ChatMenu::execMain() {
     if (ChatMenu_HandleTabSwitch(this)) {
+#ifdef __vita__
+        vita_port_set_sub_peek_hide(0);
+#endif
         return TRUE;
     }
     preInputUpdate();
     runMainState();
     postInputUpdate();
+#ifdef __vita__
+    vita_port_set_sub_peek_hide((emotionTimer != 0 || PlayerActor_IsInAction(0x14, 4)) ? 1 : 0);
+#endif
     return TRUE;
 }
 

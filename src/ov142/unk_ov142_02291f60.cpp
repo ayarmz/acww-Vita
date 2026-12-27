@@ -35,6 +35,23 @@
 #include "proto/ov004/unk_ov004_02233074.h"
 #include "proto/ov142/unk_ov142_02291f60.h"
 
+#ifdef __vita__
+extern "C" int Port_LangEur(void);
+static s32 CatalogMenu_MeasureLabelWidth(const u16 *screen, u32 startTile, s32 fallbackWidth) {
+    for (u32 row = 0; row < 31; row++) {
+        for (u32 col = 0; col < 32; col++) {
+            if ((screen[row * 32 + col] & 0x3ffu) == startTile) {
+                u32 below = screen[(row + 1) * 32 + col] & 0x3ffu;
+                if (below > startTile && (below - startTile) >= 4u && (below - startTile) <= 12u) {
+                    return (s32)(below - startTile);
+                }
+            }
+        }
+    }
+    return fallbackWidth;
+}
+#endif
+
 class CatalogMenu;
 
 
@@ -464,7 +481,12 @@ void CatalogMenu::stateOpen() {
 void CatalogMenu::stateOpening() {
     if (!testFlags(1)) {
         setFlags(1);
+#ifdef __vita__
+        s32 unitWidth = Port_LangEur() ? CatalogMenu_MeasureLabelWidth(frameScreen, 0x16d, 6) : 4;
+        drawMessageLabel(0xb8, 0x16d, unitWidth, 0xf, 0);
+#else
         drawMessageLabel(0xb8, 0x16d, 4, 0xf, 0);
+#endif
         clearInfoLabel();
     }
     if (stepSlideIn(0)) {
@@ -607,7 +629,11 @@ extern "C" void CatalogMenu_SetupBgLayers(CatalogMenu *) {
 void CatalogMenu::loadBgGfx() {
     void *h = gCurrentHeap;
     Gfx2d_LoadCharFile("menu/catalog/bg0.bch", h, 6, 0x11, 0x11, 0x51);
+#ifdef __vita__
+    Gfx2d_LoadCharFile("menu/catalog/bg1.bch", h, 6, 0x156, 0x156, Port_LangEur() ? 0x178 : 0x174);
+#else
     Gfx2d_LoadCharFile("menu/catalog/bg1.bch", h, 6, 0x156, 0x156, 0x174);
+#endif
     Gfx2d_LoadPaletteFile("menu/catalog/bg.bpl", h, 6, 1, 1, 5);
     File_LoadToBuffer("menu/catalog/bg_3.bpl", basePalette3, 0x20);
     File_LoadToBuffer("menu/catalog/bg_4.bpl", basePalette4, 0x20);

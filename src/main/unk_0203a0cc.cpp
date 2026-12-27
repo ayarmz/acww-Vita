@@ -475,6 +475,7 @@ BOOL Camera::onDelete() {
 #ifdef __vita__
     vita_port_set_sky_peek(0);
     vita_port_set_sling_sky(0);
+    vita_port_set_sub_peek_hide(0);
     vita_port_set_phone_status(0, 0);
     vita_port_update_game_state((uint8_t)Scene_GetCurrent(), 0, 0, 0, 0, 0, 0, 0);
 #endif

@@ -170,7 +170,15 @@ void SndSceneBase::beginTalk(s32 a) {
     }
 #endif
     SndMgr_SetVoiceType(&gSndMgr, a);
+#ifdef __vita__
+    if (gVitaVoiceReady) {
+        NNS_SndArcLoadBank((u32)r, Snd_GetHeap());
+    } else {
+        SndMgr_LoadBank(&gSndMgr, r);
+    }
+#else
     SndMgr_LoadBank(&gSndMgr, r);
+#endif
     f6 = 1;
 }
 

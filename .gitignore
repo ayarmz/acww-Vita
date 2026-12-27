@@ -37,5 +37,10 @@ build_host*_oracle.ninja
 
 build-vita/
 *.bak_*
-*.nds
 *.vpk
+*.oftr
+*.oftr.tmp
+*.log
+*.psp2dmp
+vita-build/
+config.ini

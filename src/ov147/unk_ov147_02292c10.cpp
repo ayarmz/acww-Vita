@@ -8,6 +8,13 @@
 #include "proto/main/unk_0200137c.h"
 #include "proto/ov147/unk_ov147_02292c10.h"
 
+#ifdef __vita__
+extern "C" int Port_LangEur(void);
+static inline u32 TitleBlinkText_CharSize(void) { return Port_LangEur() ? 0xc20u : 0x9e0u; }
+#else
+static inline u32 TitleBlinkText_CharSize(void) { return 0x9e0u; }
+#endif
+
 extern "C" {
 extern s16 data_02135f44[];
 
@@ -118,7 +125,7 @@ extern "C" void TitleBlinkText_LoadGraphics(s32 idx) {
     FSFile file;
     void *m;
     FS_InitFile(&file);
-    m = TitleBlinkText_Alloc(0x9e0);
+    m = TitleBlinkText_Alloc(TitleBlinkText_CharSize());
     if (m) {
         TitleBlinkText_ReadChars(&file, ncg, m);
         TitleBlinkText_UploadChars(m);
@@ -140,7 +147,7 @@ extern "C" void TitleBlinkText_LoadGraphics(s32 idx) {
 
 extern "C" void TitleBlinkText_ReadChars(FSFile *a, const char *b, void *c) {
     FS_OpenFile(a, b);
-    FS_ReadFile(a, c, 0x9e0);
+    FS_ReadFile(a, c, (s32)TitleBlinkText_CharSize());
     FS_CloseFile(a);
 }
 
@@ -158,7 +165,7 @@ extern "C" void TitleBlinkText_ReadScreen(FSFile *a, const char *b, void *c) {
 
 extern "C" void TitleBlinkText_UploadChars(void *p) {
     DC_FlushRange(p, 0x9e0);
-    GX_LoadBG3Char(p, 0, 0x9e0);
+    GX_LoadBG3Char(p, 0, TitleBlinkText_CharSize());
 }
 
 extern "C" void TitleBlinkText_UploadPalette(void *p) {

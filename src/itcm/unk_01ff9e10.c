@@ -498,11 +498,15 @@ void MI_SendGXCommandAsync(u32 dmaNo, const void *src, u32 commandLength, void (
 #ifdef __vita__
     {
         extern void gpu3d_write32_block(const u32 *v, u32 n);
+#ifdef ACWW_VITA_PERF_LOG
         extern unsigned long long host_plat_time_ns(void);
         extern unsigned long long g_vita_perf_geom3d_ns;
         unsigned long long _tg0 = host_plat_time_ns();
         gpu3d_write32_block((const u32 *)src, commandLength >> 2);
         g_vita_perf_geom3d_ns += (host_plat_time_ns() - _tg0);
+#else
+        gpu3d_write32_block((const u32 *)src, commandLength >> 2);
+#endif
         if (callback) callback(arg);
         return;
     }

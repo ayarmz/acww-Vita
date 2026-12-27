@@ -1,104 +1,136 @@
-# Animal Crossing: Wild World, native
+# Animal Crossing: Wild World — PS Vita Port (v0.9)
 
-Animal Crossing: Wild World (Nintendo DS) as a native PC program. The game's code comes from a complete
-decompilation and is compiled for the PC, with its own 2D and 3D renderers (on the GPU through WebGPU, or on the
-CPU), sound, input and a window. It doesn't use an emulator. You need your own copy of the game.
+A native **PlayStation Vita** port of *Animal Crossing: Wild World* (Nintendo DS), built on top of [`7ucina/acww-decomp`](https://github.com/7ucina/acww-decomp).
 
-![K.K. Slider playing at The Roost, seen from behind the player's chair](docs/images/roost.png)
+This is **not an emulator**. The decompiled game code is compiled natively for the PS Vita's ARM Cortex-A9 CPU and renders 3D scenes directly on the Vita GPU via `vitaGL`.
 
-Supported version:
+> **Note:** This port is largely **vibecoded** (built with heavy AI assistance). It is playable and actively improving, though rough edges or quirks may remain — bug reports and contributions via [GitHub Issues](https://github.com/ayarmz/acww-Vita/issues) are very welcome.
 
-| Version        | Game code | SHA-1                                      |
-| -------------- | --------- | ------------------------------------------ |
-| USA (Rev 1)    | `ADME`    | `77fde3e30e1e6068395d1f96ea63be569b61c351` |
+> **Disclaimer:** No ROM, firmware, or extracted game files are included in this repository or in the VPK release. You must provide your own legally dumped copy of *Animal Crossing: Wild World*. *Animal Crossing* and *Nintendo DS* are trademarks of Nintendo.
 
-## Run it
+## Features
 
-Linux on x86-64 and macOS (Apple silicon or Intel). On Linux you need GCC, Python 3, Ninja and SDL2's development
-files; on Debian or Ubuntu:
+- **Native ARMv7-A / NEON execution** with 16:9 widescreen 3D rendering (`960×544`) via **vitaGL** (optional 2× / 4× MSAA).
+- **60 FPS interpolation** over the original 20 FPS game logic.
+- **Sharp-bilinear 2D compositing** with dynamic single-screen, PiP, and side-by-side layout modes, plus anchored title/HUD elements.
+- **Multi-language support** (English, French, German, Italian, Spanish) via a PAL (`ADMP`) ROM or dual-ROM mode (US `ADME` + `lang.nds`).
+- **Auto-detected first-run language** for both the in-game firmware language and the Vita options menu (from your PS Vita system language).
+- **New Leaf–style Vita controls** (default) and **Classic DS** mapping, right-stick camera control, and front touchscreen support.
+- **Dedicated Vita Options Menu** (`SELECT` or `L + R + START`) with Standard, QoL, Look Changer, and Time & Date tabs.
+- **Optional Quality-of-Life features** (toggleable in the Vita Options Menu; inspired by `acww-plus` / `acww-port`): tool tree-shaking, Nookington's solo unlock, Blathers bulk donations, museum donation badge/hints, slingshot sky view, monkey villagers, Bell bag stacking, transparent pattern ground alpha, bedroom telephone face/tan changer, Design Editor zoom/controls, optional Skip Mr. Resetti, and **3D Outdoor Furniture *(experimental, off by default)***.
+- **Safe asynchronous saving** with automatic rolling backups (`bak1`–`bak3`).
+- **Clean release defaults**: debug/perf logging (`boot.log` / `perf.log`) is disabled by default to avoid SD card wear.
 
+## Requirements
+
+- A hacked **PlayStation Vita** or **PS TV** (HENkaku / Enso).
+- **[CapUnlocker](https://github.com/GrapheneCt/CapUnlocker)** kernel plugin (**required** — unlocks the 4th CPU core / system capabilities needed by this port).
+- Your own legally dumped copy of *Animal Crossing: Wild World* (USA Rev 1 `ADME` or EUR/PAL `ADMP`).
+
+## Installation & ROM Setup
+
+1. Download and install **`acww_vita.vpk`** from [Releases](https://github.com/ayarmz/acww-Vita/releases) on your PS Vita using **VitaShell**.
+2. Copy your legally dumped *Animal Crossing: Wild World* ROM to:
+   ```text
+   ux0:data/acww/acww.nds
+   ```
+   Supported versions:
+   - **USA (Rev 1)** — Game Code `ADME`
+   - **EUR / PAL** — Game Code `ADMP` (includes EN / FR / DE / IT / ES)
+   *(A silent fallback to `ux0:data/acww/rom.nds` is kept if `acww.nds` is not present.)*
+3. *(Optional Dual-ROM Language Mode)* If you run a **USA (`ADME`)** ROM as `acww.nds`, you can additionally place a **PAL (`ADMP`)** ROM at:
+   ```text
+   ux0:data/acww/lang.nds
+   ```
+   to unlock multi-language text/assets while keeping the US base ROM.
+4. Launch the bubble from LiveArea. If no valid ROM is found, a dialog prompts you for `ux0:data/acww/acww.nds`.
+
+Configuration is stored in `ux0:data/acww/config.ini`.
+
+## Save Files & Migration
+
+| File | Purpose |
+| --- | --- |
+| `ux0:data/acww/acww.sav` | Main game save file (derived automatically from `acww.nds`) |
+| `ux0:data/acww/acww.sav.oftr` | Sidecar state file for outdoor furniture switches / gyroid beats |
+| `ux0:data/acww/backups/acww.sav.bak1`..`bak3` | Automatic rolling backups |
+
+**Migrating from older `rom.nds` builds:**  
+Simply rename `rom.sav` to `acww.sav` and `rom.sav.oftr` to `acww.sav.oftr` inside `ux0:data/acww/`. Both formats are 100% compatible.
+
+## Controls
+
+| Action | New Leaf (Default) | Classic DS |
+| --- | --- | --- |
+| Move | Left Stick | D-Pad / Left Stick |
+| Camera / Sky Peek | Right Stick / D-Pad Up | Right Stick |
+| Interact / Confirm (`A`) | Cross (`×`) | Circle (`○`) |
+| Run / Cancel (`B`) | Circle (`○`) / `L` (in gameplay) | Cross (`×`) |
+| Pockets (`Y`) | Triangle (`△`) | Square (`□`) |
+| Pickup / Action | Square (`□`) (gameplay) | Triangle (`△` = `X`) |
+| Map / `R` | `R` Trigger | `R` Trigger |
+| Tool Cycle / Unequip | D-Pad Left / Right / Down | — |
+| Pause / Save (`Start`) | `START` | `START` |
+| Touch Screen | Front Touchscreen | Front Touchscreen |
+| **Vita Options Menu** | **`SELECT`** or **`L + R + START`** | **`SELECT`** or **`L + R + START`** |
+
+*At the bedroom telephone (when Look Changer is enabled), press Square (`□`) during the call to preview and change face/tan live.*
+
+## Vita Options Menu
+
+Press **`SELECT`** (or `L + R + START`) to switch tabs with **`L` / `R`**:
+
+- **Standard:** Display layout (Single 600×450 / Full 724×544 / PiP / Side-by-Side), control scheme, sky pivot lift, invert camera Y, 60 FPS interpolation, MSAA (Off / 2× / 4×, restart required), FPS overlay, menu language (DE / EN), DS firmware language (ENG / FRN / GER / ITA / SPN, restart required).
+- **QoL:** Toggle Design Editor zoom/controls, Outdoor Furniture (3D, experimental), Slingshot sky view, Museum donation badge, Tool tree-shaking, Nookington's solo unlock, Museum bulk donations, Skip Mr. Resetti, Bell bag stacking, Monkey villagers, Transparent patterns.
+- **Look:** Live face and tan changer.
+- **Time & Date:** Persistent RTC offset (editable on the title screen; restarts to apply).
+
+## Known Issues & Bug Reports
+
+- Minor texture bug in front of the **Town Hall window**.
+- **3D Outdoor Furniture** is **experimental** (disabled by default) and may have visual or placement quirks.
+- **Reporting bugs:** Please open an issue on [GitHub Issues](https://github.com/ayarmz/acww-Vita/issues) and **include the language you are playing in** (along with your ROM region: `ADME`, `ADMP`, or Dual-ROM), as some bugs may be language-specific.
+
+## Planned Features
+
+- Multiplayer support
+- Additional Quality-of-Life (QoL) features and refinements
+
+## Building with Docker
+
+Requires the VitaSDK + `vitaGL` Docker build image (`vita-dev-img:latest`).
+
+Configure (release defaults — perf & boot logging `OFF`):
+```bash
+docker run --rm -v "c:/ww port:/work" vita-dev-img:latest \
+  cmake -S /work/acww-decomp -B /work/vita-build \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DACWW_VITAGL_RENDER=ON
 ```
-sudo apt install build-essential python3 ninja-build libsdl2-dev
+
+Build the VPK:
+```bash
+docker run --rm -v "c:/ww port:/work" vita-dev-img:latest \
+  cmake --build /work/vita-build --target acww_vita.vpk-vpk -j12
 ```
 
-On macOS, Apple's command line tools (`xcode-select --install`) and, from Homebrew, `brew install ninja sdl2
-pkg-config`. The steps below are the same; the GPU renderer draws through Metal there.
+Optional CMake flags for development:
+- `-DACWW_VITA_PERF_LOG=ON` — enables RAM-ring performance logging to `ux0:data/acww/perf.log`.
+- `-DACWW_VITA_BOOT_LOG=ON` — enables verbose boot logging to `ux0:data/acww/boot.log` (fatal crashes still write a single line when `OFF`).
+- `-DACWW_PROF=ON` — enables sampling profiler instrumentation.
 
-Then:
+The output package is written to `/work/vita-build/acww_vita.vpk`.
 
-```
-python3 tools/host_fetch_wgpu.py   # optional: the GPU renderer (downloads wgpu-native)
-python3 tools/configure_host.py    # says what the build will have
-ninja -f build_host64.ninja
-build/host64_usa/acww path/to/your/game.nds
-```
+## Credits
 
-The game saves next to the ROM (`game.sav` for `game.nds`). Without `host_fetch_wgpu.py`, or on a machine without
-a GPU that WebGPU can use, the game is drawn by the CPU renderers instead.
+- **PS Vita Port:** [ayarmz](https://github.com/ayarmz/acww-Vita)
+- **[7ucina/acww-decomp](https://github.com/7ucina/acww-decomp)** (MIT) — Decompilation & native host runtime
+- **[toomium/acww-port](https://github.com/toomium/acww-3ds)** (GPL-3.0) — Outdoor furniture, multi-language architecture & QoL port references
+- **[migueliranzo/acww-plus](https://github.com/migueliranzo/acww-plus)** (MIT) — QoL feature design & research
+- **[vitaGL](https://github.com/Rinnegatamante/vitaGL)** (LGPL-3.0) — Hardware OpenGL/GXM renderer
+- **[VitaSDK](https://vitasdk.org/)**, **vitashark**, **SceShaccCgExt**, **taiHEN**, **math-neon**
+- **Howard Hinnant** — Civil calendar conversion algorithms (`plat_vita.c`)
 
-### Controls
+## License
 
-| DS | Keyboard | Controller |
-|---|---|---|
-| D-pad | arrow keys | D-pad or left stick |
-| A / B / X / Y | X / Z / S / A | the face buttons by position, as on the DS |
-| L / R | Q / W | shoulder buttons or triggers |
-| Start / Select | Enter / Right Shift | Start / Back |
-| touch screen | the mouse (left button) on the bottom screen, or a finger | |
-
-The keyboard keys are by position, so they are the same on other layouts. **F1** (or Back + Start on a controller)
-opens a screen for changing every binding; it stays hidden until then, and the game pauses while it is open. F11
-changes the window size, Alt+Enter switches to full screen and M mutes the sound.
-
-### Options
-
-Set as environment variables:
-- `ACWW_RENDERER3D=own`: the CPU renderers even when there is a GPU (default: the GPU, `wgpu`).
-- `ACWW_SCALE3D=<n>`: the 3D scenes at n times the DS's resolution (default 2).
-- `ACWW_MSAA=1`: no smoothing of the 3D edges.
-- `ACWW_VSYNC=1`: wait for the display's refresh.
-- `ACWW_SAVE=<file>`: another save file.
-- `ACWW_FIRMWARE=<file>`: a DS firmware image for the user settings (by default a built-in one).
-
-[`docs/host.md`](docs/host.md) has the rest, including the test and comparison options.
-
-### Playing together
-
-The gate's DS-to-DS play works between copies of the program, each with its own save file: one player talks to Copper
-and opens the gate ("Invite guests!"), the other asks Copper to go out by DS to DS and picks the town. Copies on the
-same machine or the same LAN find each other by themselves (UDP ports 31470-31477: a firewall has to let them
-through). A second copy on the same machine needs a save file of its own: `ACWW_SAVE=second.sav`. Over the internet,
-the visitor names the host:
-
-```
-ACWW_NET_PEER=<the host's address> build/host64_usa/acww path/to/your/game.nds
-```
-
-The host's UDP port 31470 has to be reachable (forwarded on its router). Both players need the same build (64-bit or
-32-bit). Nintendo Wi-Fi Connection is not supported.
-
-## What's here
-
-- `src/`, `include/`: the game's code, decompiled to C and C++. On this branch it is changed freely toward plain,
-  portable code, so it no longer rebuilds the original ROM.
-- `modern/host/`: the PC runtime:
-  - the DS's hardware services (interrupts, timers, DMA, the ARM7's side: sound, touch, the clock, save memory);
-  - the 2D renderer (`gpu2d/`) and 3D engine (`gpu3d/`), also as GPU shaders (`gpu2d.wgsl`, `gpu3d/gpu3d_wgpu.c`);
-  - the SDL frontend.
-- [`docs/host.md`](docs/host.md): how the native build works, its options and how changes are checked.
-- [`docs/portability.md`](docs/portability.md): the port's plan and log (Windows, macOS, the GPU renderers).
-
-Other builds: 32-bit x86 (`--arch i386`), 64-bit ARM Linux (`--arch aarch64`, cross-compiled) and Windows
-(`--os windows`, cross-compiled with llvm-mingw; no window yet). [`docs/host.md`](docs/host.md) has their setup.
-
-## The matching decompilation
-
-The decompilation itself, which rebuilds the original ROM byte for byte with the original compiler, is at the
-`matching` tag. Its README covers the setup, the compiler and how functions were matched; this tree keeps its
-notes in [`docs/matching.md`](docs/matching.md), [`docs/layout.md`](docs/layout.md) and
-[`docs/unmatched.md`](docs/unmatched.md).
-
-## Licence
-
-The project's own work (sources, tools, documentation) is under the MIT licence, see [`LICENSE`](LICENSE). The
-game and its ROM belong to Nintendo and are not included; you need your own dump.
+This port's original code, build files, and documentation are licensed under the **GNU General Public License v3.0** — see [`LICENSE`](LICENSE) and [`NOTICE.md`](NOTICE.md) for full details and upstream MIT notices.
