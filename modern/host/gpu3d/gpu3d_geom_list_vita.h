@@ -1001,6 +1001,19 @@ void gpu3d_vita_dl_reset_gpu(void) {
     sNumGpuDraws = 0;
 }
 
+// DO NOT REMOVE / DO NOT REFACTOR:
+// Clears the display-list cache (including permanent DL_CHANGING blacklists) on scene/room
+// transitions. ACWW reloads room/acre .nsbmd display lists into the same deterministic scene
+// heap addresses; without this reset, entering a house a 2nd time trips changed >= 3
+// (DL_CHANGING) permanently until restart, forcing floors off the GPU path onto the CPU path
+// and causing 60 FPS floor wobble and outdoor tile seams. Pure CPU free/memset (no GL calls).
+void gpu3d_vita_dl_reset_scene(void) {
+    for (u32 i = 0; i < DL_SLOTS; i++) {
+        if (sDl[i].state) dl_free(&sDl[i]);
+    }
+    sNumGpuDraws = 0;
+}
+
 void gpu3d_vita_log_dl_stats(void) {
     char buf[224];
     snprintf(buf, sizeof buf,

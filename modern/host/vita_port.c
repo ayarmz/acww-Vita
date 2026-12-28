@@ -385,7 +385,7 @@ static volatile uint32_t g_look_seq = 0;
 static VitaLookState g_look_state = { 0 };
 static volatile uint32_t g_look_req_seq = 0;
 static volatile uint32_t g_look_req_ack = 0;
-static volatile uint32_t g_look_req_packed = 0; // face (0..15) | (tan (0..7) << 8)
+static volatile uint32_t g_look_req_packed = 0; // face | (tan << 8) | (shoes << 16) | (socks << 24)
 
 void vita_port_set_phone_status(int phone_active, int on_call) {
     uint32_t seq = __atomic_load_n(&g_look_seq, __ATOMIC_RELAXED);
@@ -395,13 +395,21 @@ void vita_port_set_phone_status(int phone_active, int on_call) {
     __atomic_store_n(&g_look_seq, seq + 2u, __ATOMIC_RELEASE);
 }
 
-void vita_port_update_player_look(int valid, int gender, int face, int tan) {
+void vita_port_update_player_look(int valid, int gender, int face, int tan, int shoes, int socks) {
+    if (face < 0) face = 0;
+    if (face > 15) face = 15;
+    if (tan < 0) tan = 0;
+    if (tan > 7) tan = 7;
+    if (shoes < 0 || shoes > 11) shoes = 0;
+    if (socks < 0 || socks > 10) socks = 0;
     uint32_t seq = __atomic_load_n(&g_look_seq, __ATOMIC_RELAXED);
     __atomic_store_n(&g_look_seq, seq + 1u, __ATOMIC_RELEASE);
     g_look_state.valid = valid ? 1u : 0u;
     g_look_state.gender = gender ? 1u : 0u;
-    g_look_state.face = (uint8_t)(face & 0x0f);
-    g_look_state.tan = (uint8_t)(tan & 0x07);
+    g_look_state.face = (uint8_t)face;
+    g_look_state.tan = (uint8_t)tan;
+    g_look_state.shoes = (uint8_t)shoes;
+    g_look_state.socks = (uint8_t)socks;
     __atomic_store_n(&g_look_seq, seq + 2u, __ATOMIC_RELEASE);
 }
 
@@ -418,18 +426,21 @@ void vita_port_get_look_state(VitaLookState *out) {
     *out = tmp;
 }
 
-void vita_port_request_look_change(int face, int tan) {
+void vita_port_request_look_change(int face, int tan, int shoes, int socks) {
     if (face < 0) face = 0;
     if (face > 15) face = 15;
     if (tan < 0) tan = 0;
     if (tan > 7) tan = 7;
-    uint32_t packed = (uint32_t)face | ((uint32_t)tan << 8);
+    if (shoes < 0 || shoes > 11) shoes = 0;
+    if (socks < 0 || socks > 10) socks = 0;
+    uint32_t packed = (uint32_t)face | ((uint32_t)tan << 8) |
+                      ((uint32_t)shoes << 16) | ((uint32_t)socks << 24);
     __atomic_store_n(&g_look_req_packed, packed, __ATOMIC_RELAXED);
     uint32_t seq = __atomic_load_n(&g_look_req_seq, __ATOMIC_RELAXED);
     __atomic_store_n(&g_look_req_seq, seq + 1u, __ATOMIC_RELEASE);
 }
 
-int vita_port_take_look_change(int *face, int *tan) {
+int vita_port_take_look_change(int *face, int *tan, int *shoes, int *socks) {
     uint32_t seq = __atomic_load_n(&g_look_req_seq, __ATOMIC_ACQUIRE);
     uint32_t ack = __atomic_load_n(&g_look_req_ack, __ATOMIC_RELAXED);
     if (seq == ack) return 0;
@@ -437,6 +448,8 @@ int vita_port_take_look_change(int *face, int *tan) {
     __atomic_store_n(&g_look_req_ack, seq, __ATOMIC_RELEASE);
     if (face) *face = (int)(packed & 0x0fu);
     if (tan) *tan = (int)((packed >> 8) & 0x07u);
+    if (shoes) *shoes = (int)((packed >> 16) & 0x0fu);
+    if (socks) *socks = (int)((packed >> 24) & 0x0fu);
     return 1;
 }
 

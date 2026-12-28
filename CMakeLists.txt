@@ -13,7 +13,7 @@ project(acww_vita C CXX ASM)
 set(VITA_APP_NAME "Animal Crossing: Wild World")
 set(VITA_TITLEID  "ACWW00001")
 set(VITA_DATA_DIR "acww")
-set(VITA_VERSION  "00.90")
+set(VITA_VERSION  "00.91")
 
 if(DEFINED ENV{VITASDK})
   set(_vitasdk_dir "$ENV{VITASDK}")

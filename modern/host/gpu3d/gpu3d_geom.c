@@ -1392,6 +1392,10 @@ void gpu3d_write32_block(const uint32_t *v, uint32_t n) {
     if (n >= 16 && !sFlushPending && sPipeN == 0 && sFifoN == 0 && sExecCmd < 0) {
         if (sPackParamsLeft == 0 && dl_try(v, n, 0)) return;
         if (sPackParamsLeft > 0 && sPackParamsLeft == kParams[sPackCmds & 0xff] && dl_try(v, n, sPackCmds)) return;
+        // DO NOT REMOVE / DO NOT REFACTOR:
+        // Match dl_run(): prevent a CPU-fallback display list from inheriting the previous
+        // draw's sCurSeg, which causes 60 FPS interpolation mismatches (floor wobble / seams).
+        sCurSeg = NO_SEG;
     }
     uint32_t idx = 0;
     if (!sFlushPending && sPipeN == 0 && sFifoN == 0 && sExecCmd < 0 && sPackParamsLeft == 0) {

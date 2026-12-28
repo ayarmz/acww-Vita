@@ -109,13 +109,15 @@ typedef struct VitaLookState {
     uint8_t gender;        // 0=boy, 1=girl
     uint8_t face;          // 0..15 (vanilla PlayerData::getFaceType)
     uint8_t tan;           // 0..7  (vanilla PlayerData::getTan)
+    uint8_t shoes;         // 0..11 (0 = vanilla/default)
+    uint8_t socks;         // 0..10 (0 = vanilla/default)
 } VitaLookState;
 
 void vita_port_set_phone_status(int phone_active, int on_call);
-void vita_port_update_player_look(int valid, int gender, int face, int tan);
+void vita_port_update_player_look(int valid, int gender, int face, int tan, int shoes, int socks);
 void vita_port_get_look_state(VitaLookState *out);
-void vita_port_request_look_change(int face, int tan);
-int vita_port_take_look_change(int *face, int *tan);
+void vita_port_request_look_change(int face, int tan, int shoes, int socks);
+int vita_port_take_look_change(int *face, int *tan, int *shoes, int *socks);
 
 // Ingame ACWW font (gFontA) reader for native Vita menu rendering
 int vita_game_font_ready(void);

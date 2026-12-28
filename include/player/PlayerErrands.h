@@ -53,11 +53,18 @@ public:
     /* 0x00 */ PlayerErrandSlot slots[2];
     /* 0x50 */ VillagerIdCtorDtor jobVillagers[3];
     /* 0x74 */ u8 onDuty;
+#ifdef __vita__
+    // Shoe (low nibble, 0..11) and sock (high nibble, 0..10) preset byte (0 = vanilla/default; AC:WW+ / acww-3ds layout)
+    /* 0x75 */ u8 lookColors;
+#endif
     /* 0x78 */ ParcelErrand parcelErrand;
     /* 0x88 */ HouseVisitInvite houseVisitInvite;
 };
 
 static_assert(sizeof(HouseVisitInvite) == 0x24, "HouseVisitInvite: PlayerErrands::houseVisitInvite");
 static_assert(sizeof(PlayerErrands) == 0xac, "PlayerErrands: PlayerData::errands");
+#ifdef __vita__
+static_assert(__builtin_offsetof(PlayerErrands, lookColors) == 0x75, "PlayerErrands::lookColors");
+#endif
 
 #endif

@@ -80,6 +80,10 @@
 #include "player/Unk_020092c8_Loc.h"
 #include "player/PlayerTurnToWork.h"
 #include "player/PlayerAct76Args.h"
+#ifdef __vita__
+#include "gfx/G3dResAccess.h"
+#include "player/PlayerErrands.h"
+#endif
 
 class PlayerActor;
 class Unk_02007694;
@@ -3419,6 +3423,10 @@ s32 PlayerActor::getRequiredPriority() {
     return r0;
 }
 
+#ifdef __vita__
+static void Vita_ApplyBodyColors(PlayerActor *actor, BOOL freshlyLoaded);
+#endif
+
 void PlayerActor::initShirtModel() {
     using namespace nO;
     u16 v;
@@ -3429,6 +3437,9 @@ void PlayerActor::initShirtModel() {
     } else {
         PlayerBodyModelRef_Load(&((PlayerActor *)this)->bodyModelRef.slot, 1);
     }
+#ifdef __vita__
+    Vita_ApplyBodyColors(this, TRUE);
+#endif
     ((CharaClothTexRef *)(&((PlayerActor *)this)->shirtTex))->assign(data_020c61a0[PlayerSession_GetGfxSlot(((PlayerActor *)this)->sessionSlot)]);
     PlayerActor_GetShirt(&v, ((PlayerActor *)this));
     ((PlayerActor *)(this))->setShirtTexture(&v);
@@ -7809,8 +7820,113 @@ char sPlayerShirtTexName[] = "w";
 }
 
 #ifdef __vita__
+enum {
+    VITA_SHOE_PRESETS = 12,
+    VITA_SOCK_PRESETS = 11,
+    VITA_BODY_PAL_MAX = 32
+};
+
+#define VITA_RGB5(r, g, b) ((u16)(((r) >> 3) | (((g) >> 3) << 5) | (((b) >> 3) << 10)))
+
+/* MIT-licensed presets & b1_pl mapping from AC:WW+ / acww-3ds (index 0 = vanilla model colours). */
+static const u16 kVitaShoeColors[VITA_SHOE_PRESETS] = {
+    0,
+    VITA_RGB5(208, 24, 24),   /* red */
+    VITA_RGB5(40, 40, 48),    /* black */
+    VITA_RGB5(112, 64, 32),   /* brown */
+    VITA_RGB5(200, 200, 200), /* white */
+    VITA_RGB5(24, 152, 64),   /* green */
+    VITA_RGB5(240, 200, 32),  /* yellow */
+    VITA_RGB5(240, 112, 168), /* pink */
+    VITA_RGB5(128, 56, 176),  /* purple */
+    VITA_RGB5(32, 40, 112),   /* navy */
+    VITA_RGB5(240, 120, 24),  /* orange */
+    VITA_RGB5(72, 80, 240),   /* blue */
+};
+
+static const u16 kVitaSockColors[VITA_SOCK_PRESETS] = {
+    0,
+    VITA_RGB5(48, 48, 56),    /* black */
+    VITA_RGB5(144, 144, 152), /* grey */
+    VITA_RGB5(216, 40, 40),   /* red */
+    VITA_RGB5(40, 56, 136),   /* navy */
+    VITA_RGB5(248, 144, 192), /* pink */
+    VITA_RGB5(248, 224, 64),  /* yellow */
+    VITA_RGB5(48, 176, 88),   /* green */
+    VITA_RGB5(128, 80, 40),   /* brown */
+    VITA_RGB5(152, 88, 200),  /* purple */
+    VITA_RGB5(120, 184, 248), /* sky blue */
+};
+
+static u16 sVitaOwnBodyPal[4][VITA_BODY_PAL_MAX];
+static u8 sVitaOwnBodyPalCount[4] = { 0, 0, 0, 0 };
+
+static u16 Vita_LightenRgb5(u16 c, int t) {
+    int r = c & 31;
+    int g = (c >> 5) & 31;
+    int b = (c >> 10) & 31;
+    r += ((31 - r) * t) >> 4;
+    g += ((31 - g) * t) >> 4;
+    b += ((31 - b) * t) >> 4;
+    return (u16)(r | (g << 5) | (b << 10));
+}
+
+static void Vita_ApplyBodyColors(PlayerActor *actor, BOOL freshlyLoaded) {
+    if (actor == NULL) return;
+    u8 *slot = &actor->bodyModelRef.slot;
+    if (*slot >= 4) return;
+    void *buf = PlayerBodyModelRef_GetBuffer(slot);
+    if (buf == NULL) return;
+    G3dResAccess *tex = (G3dResAccess *)nO::NNS_G3dGetTex(buf);
+    if (tex == NULL) return;
+    s32 idx = tex->findPlttIdx("b1_pl");
+    if (idx < 0) return;
+    u16 *pal = (u16 *)tex->getPlttData(idx);
+    u32 n = tex->getPlttSize(idx) / 2;
+    if (pal == NULL || n < 12) return;
+    if (n > VITA_BODY_PAL_MAX) n = VITA_BODY_PAL_MAX;
+
+    if (freshlyLoaded) {
+        for (u32 i = 0; i < n; i++) sVitaOwnBodyPal[*slot][i] = pal[i];
+        sVitaOwnBodyPalCount[*slot] = (u8)n;
+    } else if (sVitaOwnBodyPalCount[*slot] == n) {
+        for (u32 i = 0; i < n; i++) pal[i] = sVitaOwnBodyPal[*slot][i];
+    }
+
+    PlayerData *pd = (PlayerData *)PlayerActor_GetPlayerData(actor);
+    if (pd == NULL) return;
+    u32 raw = pd->getErrands()->lookColors;
+    u32 shoes = raw & 0x0fu;
+    u32 socks = (raw >> 4) & 0x0fu;
+    if (shoes >= VITA_SHOE_PRESETS) shoes = 0;
+    if (socks >= VITA_SOCK_PRESETS) socks = 0;
+
+    /* Always branch on PlayerActor_GetGender(actor), never faceType. */
+    if (PlayerActor_GetGender(actor) != 0) {
+        if (shoes != 0) {
+            pal[1] = kVitaShoeColors[shoes];
+            pal[3] = Vita_LightenRgb5(kVitaShoeColors[shoes], 5);
+        }
+        if (socks != 0) {
+            pal[0] = kVitaSockColors[socks];
+            pal[4] = Vita_LightenRgb5(kVitaSockColors[socks], 4);
+        }
+    } else {
+        if (shoes != 0) {
+            static const u8 kRamp[5] = { 0, 3, 7, 10, 13 };
+            for (int k = 0; k < 5; k++) {
+                pal[7 + k] = Vita_LightenRgb5(kVitaShoeColors[shoes], kRamp[k]);
+            }
+        }
+        if (socks != 0) {
+            pal[4] = kVitaSockColors[socks];
+        }
+    }
+}
+
 extern "C" void Vita_PollPlayerLook(void) {
     static int s_look_retry_head = 0;
+    static int s_look_retry_body = 0;
 
     PlayerActor *actor = (PlayerActor *)PlayerActor_GetActor(4);
     if (actor == NULL) {
@@ -7822,54 +7938,86 @@ extern "C" void Vita_PollPlayerLook(void) {
     PlayerData *pd = actor != NULL ? (PlayerData *)PlayerActor_GetPlayerData(actor)
                                    : PlayerData_GetCurrent();
     if (pd == NULL || !pd->isUsed()) {
-        vita_port_update_player_look(0, 0, 0, 0);
+        vita_port_update_player_look(0, 0, 0, 0, 0, 0);
         s_look_retry_head = 0;
+        s_look_retry_body = 0;
         return;
     }
 
     int gender = pd->getPlayerId()->getGender() ? 1 : 0;
     int cur_face = (int)pd->getFaceType();
     int cur_tan = (int)pd->getTan();
-    vita_port_update_player_look(1, gender, cur_face, cur_tan);
+    u8 raw_colors = pd->getErrands()->lookColors;
+    int cur_shoes = (int)(raw_colors & 0x0fu);
+    int cur_socks = (int)((raw_colors >> 4) & 0x0fu);
+    if (cur_shoes >= VITA_SHOE_PRESETS) cur_shoes = 0;
+    if (cur_socks >= VITA_SOCK_PRESETS) cur_socks = 0;
+    vita_port_update_player_look(1, gender, cur_face, cur_tan, cur_shoes, cur_socks);
 
     int req_face = 0;
     int req_tan = 0;
-    if (vita_port_take_look_change(&req_face, &req_tan)) {
+    int req_shoes = 0;
+    int req_socks = 0;
+    if (vita_port_take_look_change(&req_face, &req_tan, &req_shoes, &req_socks)) {
         if (req_face < 0) req_face = 0;
         if (req_face > 15) req_face = 15;
         if (req_tan < 0) req_tan = 0;
         if (req_tan > 7) req_tan = 7;
+        if (req_shoes < 0 || req_shoes >= VITA_SHOE_PRESETS) req_shoes = 0;
+        if (req_socks < 0 || req_socks >= VITA_SOCK_PRESETS) req_socks = 0;
 
+        const int face_tan_changed = (req_face != cur_face) || (req_tan != cur_tan);
         pd->setFaceType((u8)req_face);
         pd->setTan((u8)req_tan);
+        pd->getErrands()->lookColors = (u8)((req_shoes & 0x0fu) | ((req_socks & 0x0fu) << 4));
 
         if (actor != NULL) {
-            // Update lastPlayDate to today so calcTan(0) in applyHatChange keeps req_tan
-            u8 dt_buf[8];
-            dt_buf[0] = dt_buf[1] = dt_buf[2] = dt_buf[3] = 0;
-            dt_buf[4] = dt_buf[5] = dt_buf[6] = dt_buf[7] = 0;
-            nQ::Clock_GetDateTime(dt_buf);
-            Unk_0200f17c_Date bits;
-            bits.a = dt_buf[5];
-            bits.b = dt_buf[4];
-            bits.c = dt_buf[3];
-            PlayerActor_SetLastPlayDate(actor, pd, &bits);
+            if (face_tan_changed) {
+                // Update lastPlayDate to today so calcTan(0) in applyHatChange keeps req_tan
+                u8 dt_buf[8];
+                dt_buf[0] = dt_buf[1] = dt_buf[2] = dt_buf[3] = 0;
+                dt_buf[4] = dt_buf[5] = dt_buf[6] = dt_buf[7] = 0;
+                nQ::Clock_GetDateTime(dt_buf);
+                Unk_0200f17c_Date bits;
+                bits.a = dt_buf[5];
+                bits.b = dt_buf[4];
+                bits.c = dt_buf[3];
+                PlayerActor_SetLastPlayDate(actor, pd, &bits);
 
-            ((PlayerFaceTexRef *)(&actor->faceTex))->load(PlayerActor_GetFaceTexIndex(actor));
-            actor->applySkinHairPalette(PlayerActor_GetHairColor(actor), req_tan);
+                ((PlayerFaceTexRef *)(&actor->faceTex))->load(PlayerActor_GetFaceTexIndex(actor));
+                actor->applySkinHairPalette(PlayerActor_GetHairColor(actor), req_tan);
 
-            void *skin_res = nO::NNS_G3dGetTex(PlayerPaletteRef_GetSkin(&actor->skinHairPalette.slot));
-            void *body_tex = nO::NNS_G3dGetTex(PlayerBodyModelRef_GetBuffer(&actor->bodyModelRef.slot));
-            if (skin_res != NULL && body_tex != NULL) {
-                actor->bindPaletteByName(skin_res, body_tex, (void *)"skin_pl", (void *)"skin_pl");
-                TexVramTask *task = PlayerBodyModelRef_GetTexTask(&actor->bodyModelRef.slot);
-                if (task != NULL && task->state != 1) {
-                    task->requestTexResource((u32 *)body_tex, 1);
+                void *skin_res = nO::NNS_G3dGetTex(PlayerPaletteRef_GetSkin(&actor->skinHairPalette.slot));
+                void *body_tex = nO::NNS_G3dGetTex(PlayerBodyModelRef_GetBuffer(&actor->bodyModelRef.slot));
+                if (skin_res != NULL && body_tex != NULL) {
+                    actor->bindPaletteByName(skin_res, body_tex, (void *)"skin_pl", (void *)"skin_pl");
                 }
+                s_look_retry_head = 1;
             }
-            s_look_retry_head = 1;
+            Vita_ApplyBodyColors(actor, FALSE);
+            s_look_retry_body = 1;
         }
-        vita_port_update_player_look(1, gender, req_face, req_tan);
+        vita_port_update_player_look(1, gender, req_face, req_tan, req_shoes, req_socks);
+    }
+
+    if (s_look_retry_body && actor != NULL) {
+        if (actor->bodyModelRef.slot < 4) {
+            void *body_buf = PlayerBodyModelRef_GetBuffer(&actor->bodyModelRef.slot);
+            void *body_tex = body_buf != NULL ? nO::NNS_G3dGetTex(body_buf) : NULL;
+            TexVramTask *task = PlayerBodyModelRef_GetTexTask(&actor->bodyModelRef.slot);
+            if (body_tex != NULL && task != NULL) {
+                if (task->state == 1) {
+                    PlayerBodyModelRef_CancelTexUpload(&actor->bodyModelRef.slot);
+                }
+                if (task->requestTexResource((u32 *)body_tex, 1)) {
+                    s_look_retry_body = 0;
+                }
+            } else {
+                s_look_retry_body = 0;
+            }
+        } else {
+            s_look_retry_body = 0;
+        }
     }
 
     if (s_look_retry_head && actor != NULL && actor->hatState == 2) {

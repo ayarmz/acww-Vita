@@ -28,6 +28,15 @@ typedef enum {
     VITA_MSAA_COUNT = 3
 } VitaMsaaMode;
 
+typedef enum {
+    VITA_MENU_LANG_DE = 0,
+    VITA_MENU_LANG_EN = 1,
+    VITA_MENU_LANG_FR = 2,
+    VITA_MENU_LANG_IT = 3,
+    VITA_MENU_LANG_ES = 4,
+    VITA_MENU_LANG_COUNT = 5
+} VitaMenuLang;
+
 typedef struct VitaConfig {
     int layout_mode;      // VitaDisplayMode (0..3)
     int control_scheme;   // 0 = New Leaf (Vita), 1 = Classic (DS)
@@ -36,7 +45,7 @@ typedef struct VitaConfig {
     int interp_60fps;     // 0/1
     int msaa_mode;        // VitaMsaaMode (0=Off, 1=2x, 2=4x)
     int show_fps;         // 0/1
-    int menu_lang;        // 0 = Deutsch, 1 = English
+    int menu_lang;        // VitaMenuLang: 0=DE, 1=EN, 2=FR, 3=IT, 4=ES
     int ds_firmware_lang; // 1=ENG, 2=FRN, 3=GER, 4=ITA, 5=SPN (DS firmware lang IDs)
     int design_enhancements; // 0/1: Right-stick zoom + physical button controls in Design Editor
     int phone_look_changer;  // 0/1: Face & Tan Changer at the bedroom telephone

@@ -14,6 +14,7 @@ void host_boot_log(const char *msg);
 
 #include "gpu3d.h"
 #include "../vita_perf.h"
+#include "../vita_port.h"
 // own copy of the static texel fetch state (sImgFlat/sPalFlat) of this translation unit; shares gG3Banks/gG3VramCnt
 #include "gpu3d_tex.h"
 
@@ -65,6 +66,7 @@ static void update_slot_gens(const G3RenderState *rs) {
     memcpy(s_pal_slot_gen, pg, sizeof(pg));
 }
 
+static void scene_transition_reset(G3RenderState *rs);
 static void mesh_store_maintenance(G3RenderState *rs);
 
 #ifdef __vita__
@@ -76,6 +78,7 @@ extern volatile uint32_t g_vita_port_tex_dirty_hi;
 void gpu3d_vitagl_snapshot(void) {
     static uint32_t s_snap_port_tex_gen = 0;
     g_render_snap = gG3Render;
+    scene_transition_reset(&g_render_snap);
     mesh_store_maintenance(&g_render_snap);
 #ifdef __vita__
     uint32_t pgen = __atomic_load_n(&g_vita_port_tex_slot_gen, __ATOMIC_ACQUIRE);
@@ -666,6 +669,7 @@ static volatile int g_mesh_full = 0;      // a display list did not fit: reset t
 static uint32_t g_mesh_resets = 0;
 static uint32_t g_mesh_last_reset_frame = 0;
 void gpu3d_vita_dl_reset_gpu(void);
+void gpu3d_vita_dl_reset_scene(void);
 
 int gpu3d_vita_mesh_store(const G3GpuVertex *v, uint32_t count, uint32_t *first_out) {
     if (count == 0) { *first_out = 0; return 1; }
@@ -1297,6 +1301,40 @@ static void pair_segs(G3Seg *cur, int ncur, const G3Seg *prev, int nprev) {
     }
 }
 #endif
+
+// DO NOT REMOVE / DO NOT REFACTOR:
+// Resets the display-list cache, GPU mesh store, and 60 FPS interpolation segment history on
+// every scene/room transition (runs on the game thread in gpu3d_vitagl_snapshot() while the
+// render thread is idle after vita_render_wait()). Without this, reused scene-heap addresses
+// hit DL_CHANGING on 2nd house entry and permanently cause indoor floor wobble & outdoor seams
+// until a full game restart. Clears both rs->ngpuDraws and gG3Render.ngpuDraws so sub-frames
+// before the next 20 Hz swap never reference cleared g_mesh_vtx offsets.
+static void scene_transition_reset(G3RenderState *rs) {
+    static int s_last_scene_id = -1;
+    VitaGameState gs;
+    vita_port_get_game_state(&gs);
+    const int sid = (int)gs.scene_id;
+    if (s_last_scene_id < 0) {
+        s_last_scene_id = sid;
+        return;
+    }
+    if (sid == s_last_scene_id) return;
+    s_last_scene_id = sid;
+    g_mesh_full = 0;
+    g_mesh_count = 0;
+    g_mesh_uploaded = 0;
+    gpu3d_vita_dl_reset_scene();
+    rs->ngpuDraws = 0;
+    gG3Render.ngpuDraws = 0;
+    s_cache_valid = 0;
+#if VITA_3D_INTERP
+    s_prev_nseg = 0;
+    s_prev_has_inv_view = 0;
+    s_any_paired = 0;
+    s_cache_interp = 0;
+    s_cache_has_paired_cpu = 0;
+#endif
+}
 
 static inline void tex_set_wrap_uniform(GLint u_wrap, uint8_t wrap) {
     if (u_wrap < 0) return;

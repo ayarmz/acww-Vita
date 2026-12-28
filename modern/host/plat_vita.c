@@ -40,7 +40,7 @@ static unsigned char *sCoroPoolEnd;
 void host_plat_vita_init(void) {
     scePowerSetArmClockFrequency(444);
     scePowerSetBusClockFrequency(222);
-    scePowerSetGpuClockFrequency(222);
+    scePowerSetGpuClockFrequency(166);
     scePowerSetGpuXbarClockFrequency(166);
     SceUID self = sceKernelGetThreadId();
     sceKernelChangeThreadCpuAffinityMask(self, SCE_KERNEL_CPU_MASK_USER_0);

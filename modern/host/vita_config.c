@@ -33,9 +33,9 @@ void vita_config_defaults(VitaConfig *cfg) {
     cfg->sky_pivot_lift = 0;
     cfg->invert_cam_y = 0;
     cfg->interp_60fps = 1;
-    cfg->msaa_mode = VITA_MSAA_OFF;
+    cfg->msaa_mode = VITA_MSAA_2X;
     cfg->show_fps = 0;
-    cfg->menu_lang = 0;        // Deutsch
+    cfg->menu_lang = VITA_MENU_LANG_DE; // Deutsch
     cfg->ds_firmware_lang = 1; // English (USA ROM default)
     cfg->design_enhancements = 1;
     cfg->phone_look_changer = 1;
@@ -60,7 +60,7 @@ static void cfg_clamp(VitaConfig *cfg) {
     cfg->interp_60fps = cfg->interp_60fps ? 1 : 0;
     cfg->msaa_mode = clamp_i(cfg->msaa_mode, 0, VITA_MSAA_COUNT - 1);
     cfg->show_fps = cfg->show_fps ? 1 : 0;
-    cfg->menu_lang = clamp_i(cfg->menu_lang, 0, 1);
+    cfg->menu_lang = clamp_i(cfg->menu_lang, 0, VITA_MENU_LANG_COUNT - 1);
     cfg->ds_firmware_lang = clamp_i(cfg->ds_firmware_lang, 1, 5);
     cfg->design_enhancements = cfg->design_enhancements ? 1 : 0;
     cfg->phone_look_changer = cfg->phone_look_changer ? 1 : 0;
@@ -189,7 +189,17 @@ void vita_config_load(void) {
             cfg.ds_firmware_lang = lang;
         }
         if (!has_menu_lang) {
-            cfg.menu_lang = (sys_ok && sys == SCE_SYSTEM_PARAM_LANG_GERMAN) ? 0 : 1;
+            int mlang = VITA_MENU_LANG_EN;
+            if (sys_ok) {
+                switch (sys) {
+                case SCE_SYSTEM_PARAM_LANG_GERMAN: mlang = VITA_MENU_LANG_DE; break;
+                case SCE_SYSTEM_PARAM_LANG_FRENCH: mlang = VITA_MENU_LANG_FR; break;
+                case SCE_SYSTEM_PARAM_LANG_ITALIAN: mlang = VITA_MENU_LANG_IT; break;
+                case SCE_SYSTEM_PARAM_LANG_SPANISH: mlang = VITA_MENU_LANG_ES; break;
+                default: mlang = VITA_MENU_LANG_EN; break;
+                }
+            }
+            cfg.menu_lang = mlang;
         }
         first_run_save = 1;
     }
@@ -295,7 +305,7 @@ int vita_config_get_msaa(void) {
 int vita_config_get_boot_msaa(void) {
     cfg_ensure_loaded();
     int m = __atomic_load_n(&g_boot_msaa_mode, __ATOMIC_ACQUIRE);
-    return (m >= 0 && m < VITA_MSAA_COUNT) ? m : VITA_MSAA_OFF;
+    return (m >= 0 && m < VITA_MSAA_COUNT) ? m : VITA_MSAA_2X;
 }
 
 int vita_config_msaa_needs_restart(void) {

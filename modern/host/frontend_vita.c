@@ -1364,7 +1364,7 @@ AcwwShm *frontend_backend_open(const char *argv0) {
 
     scePowerSetArmClockFrequency(444);
     scePowerSetBusClockFrequency(222);
-    scePowerSetGpuClockFrequency(222);
+    scePowerSetGpuClockFrequency(166);
     scePowerSetGpuXbarClockFrequency(166);
 
     g_shm = (AcwwShm *)calloc(1, sizeof(AcwwShm));
